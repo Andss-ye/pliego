@@ -1,0 +1,59 @@
+# Changelog
+
+All notable changes to this project will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+## [0.1.0](https://github.com/Andss-ye/pliego/releases/tag/v0.1.0) - 2026-12-14
+
+### Added
+
+- actualización automática en segundo plano
+- pliego --version
+- PLIEGO_TRACE escribe los tiempos de cada cuadro
+- elegir el color y la posición del texto en el panel
+- mover el texto de una figura dentro de ella
+- resaltar la figura bajo el mouse
+- pedir un dibujo al agente con @
+- menú del clic derecho con copiar, duplicar y borrar
+- píldora de zoom abajo a la izquierda
+- menú ☰ para encajar, exportar y salir
+- avisos en una burbuja y confirmar q con cambios sin guardar
+- panel de estilo para la figura y para lo que se dibuje
+- elegir herramienta con un clic en la barra
+- barra de herramientas sobre el tablero en Kitty
+- mover el tablero arrastrando con la mano o el botón del medio
+- pliego rex install agrega una acción a la paleta de Rex
+- pliego open abre el tablero en un panel a la derecha
+- pliego png, export e import convierten el tablero
+- redibujar solo la punta de un trazo a mano que crece
+- liberar los mosaicos lejanos de la vista
+- dibujar las marcas de selección sobre los mosaicos
+- mostrar el tablero con gráficos Kitty en mosaicos
+- escribir el texto de las figuras y crear texto libre
+- mover la selección con las flechas del teclado
+- duplicar la selección con Ctrl+D
+- deshacer y rehacer cambios
+- cambiar el tamaño de una figura desde sus esquinas
+- borrador que quita figuras al pasar sobre ellas
+- dibujar líneas rectas y trazos a mano alzada
+- flechas unidas a sus figuras
+- dibujar cajas, rombos, elipses y notas arrastrando
+- seleccionar y mover figuras con el mouse
+- borrar la selección y guardarla en el archivo
+- seleccionar todo con Ctrl+A y marcar lo seleccionado
+- mover y acercar el tablero con la rueda y el teclado
+- pliego add agrega líneas al tablero sin pisar cambios ajenos
+- recargar el tablero cuando el archivo cambia
+- abrir un tablero y verlo en caracteres Braille
+
+### Other
+
+- PR de versión con release-plz
+- binarios e instalador con cargo-dist
+- botones, textos y atajos de la interfaz
+- la capa de interfaz sube solo lo que cambia
+- qué mosaicos se redibujan al mover figuras, flechas y la vista
