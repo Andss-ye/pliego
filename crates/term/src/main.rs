@@ -218,7 +218,7 @@ fn restore() {
     let mut out = io::stdout();
     // También al salir por un error o un pánico: la terminal no se queda con los mosaicos.
     let _ = out.write_all(&kitty::clear());
-    let _ = out.write_all(b"\x1b[?1016l");
+    let _ = out.write_all(b"\x1b[?1016l\x1b]22;default\x1b\\");
     let _ = execute!(out, PopKeyboardEnhancementFlags);
     let _ = execute!(out, DisableMouseCapture, cursor::Show, LeaveAlternateScreen);
     let _ = terminal::disable_raw_mode();

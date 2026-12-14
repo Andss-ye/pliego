@@ -14,7 +14,7 @@ use crate::braille;
 use crate::cli;
 use crate::editor::{Editor, Outcome};
 use crate::tiles::{self, Tiles};
-use crate::ui::{self, Overlay};
+use crate::ui::{self, Overlay, Tool};
 
 pub struct App {
     pub path: PathBuf,
@@ -25,6 +25,8 @@ pub struct App {
     pub pixmap: Option<Pixmap>,
     pub cell: (f32, f32),
     pub size: (u16, u16),
+    /// Desplazamiento en curso con la mano o el botón del medio, en píxeles de pantalla.
+    pub drag: Option<(f32, f32)>,
     /// La terminal manda la posición del mouse en píxeles (modo 1016), no en celdas.
     pub pixel_mouse: bool,
     /// Sin gráficos Kitty: el tablero va en caracteres Braille y sin barra ni panel.
@@ -34,6 +36,7 @@ pub struct App {
     last_text: String,
     /// Cambios que no se pudieron guardar (el archivo tenía un error); se reintentan.
     pending: Vec<Change>,
+    cursor: &'static str,
     /// Lo que la terminal ya tiene del tablero y de la interfaz.
     tiles: Tiles,
 }
@@ -53,11 +56,13 @@ impl App {
             pixmap: None,
             cell: (8.0, 16.0),
             size: (0, 0),
+            drag: None,
             pixel_mouse,
             braille: false,
             editor: Editor::default(),
             last_text: String::new(),
             pending: Vec::new(),
+            cursor: "default",
             tiles: Tiles::default(),
         }
     }
@@ -284,16 +289,38 @@ impl App {
             MouseEventKind::ScrollLeft => self.scroll(-step, 0.0),
             MouseEventKind::ScrollRight => self.scroll(step, 0.0),
             MouseEventKind::Down(MouseButton::Left) => {
+                if self.editor.tool == Tool::Hand {
+                    self.drag = Some((px, py));
+                    return self.set_cursor("grabbing");
+                }
                 let outcome = self.editor.down(&mut self.doc, x, y, tol, shift, Instant::now());
                 self.handle(outcome)
+            }
+            MouseEventKind::Down(MouseButton::Middle) => {
+                self.drag = Some((px, py));
+                false
+            }
+            MouseEventKind::Drag(_) if self.drag.is_some() => {
+                let Some((lx, ly)) = self.drag.replace((px, py)) else {
+                    return false;
+                };
+                self.pan(lx - px, ly - py);
+                true
             }
             MouseEventKind::Drag(MouseButton::Left) => {
                 let outcome = self.editor.drag(&mut self.doc, x, y, tol);
                 self.handle(outcome)
             }
             MouseEventKind::Up(_) => {
+                if self.drag.take().is_some() {
+                    return self.set_cursor(self.cursor_for(px, py));
+                }
                 let outcome = self.editor.up(&mut self.doc);
                 self.handle(outcome)
+            }
+            MouseEventKind::Moved => {
+                let cursor = self.cursor_for(px, py);
+                self.set_cursor(cursor)
             }
             _ => false,
         }
@@ -307,6 +334,27 @@ impl App {
     fn scroll(&mut self, dx: f32, dy: f32) -> bool {
         self.pan(dx, dy);
         true
+    }
+
+    /// Forma del puntero según la herramienta y lo que hay debajo (OSC 22).
+    fn cursor_for(&self, _px: f32, _py: f32) -> &'static str {
+        match self.editor.tool {
+            Tool::Hand => "grab",
+            Tool::Text => "text",
+            Tool::Select | Tool::Eraser => "default",
+            _ => "crosshair",
+        }
+    }
+
+    fn set_cursor(&mut self, name: &'static str) -> bool {
+        if self.cursor == name {
+            return false;
+        }
+        self.cursor = name;
+        let mut out = io::stdout();
+        let _ = write!(out, "\x1b]22;{name}\x1b\\");
+        let _ = out.flush();
+        false
     }
 
     /// Marcas de selección en píxeles de pantalla.
@@ -385,17 +433,34 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::ui::Tool;
     use crossterm::event::KeyModifiers;
 
     fn app() -> App {
         let mut app = App::new(PathBuf::from("x.pliego"), true);
         app.view.zoom = 2.0;
+        app.editor.tool = Tool::Hand;
         app
+    }
+
+    #[test]
+    fn dragging_three_pixels_moves_the_view_three_pixels() {
+        let mut app = app();
+        app.mouse(MouseEventKind::Down(MouseButton::Left), 100, 100, KeyModifiers::NONE);
+        assert!(app.mouse(MouseEventKind::Drag(MouseButton::Left), 103, 101, KeyModifiers::NONE));
+        assert_eq!((app.view.x, app.view.y), (-1.5, -0.5));
     }
 
     fn press(app: &mut App, code: KeyCode) -> Option<bool> {
         app.key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn without_pixel_mouse_a_cell_is_the_unit() {
+        let mut app = App::new(PathBuf::from("x.pliego"), false);
+        app.editor.tool = Tool::Hand;
+        app.mouse(MouseEventKind::Down(MouseButton::Left), 10, 10, KeyModifiers::NONE);
+        app.mouse(MouseEventKind::Drag(MouseButton::Left), 11, 10, KeyModifiers::NONE);
+        assert_eq!(app.view.x, -8.0);
     }
 
     #[test]
@@ -493,6 +558,32 @@ mod tests {
     }
 
     #[test]
+    fn number_keys_pick_tools_like_excalidraw() {
+        let mut app = app();
+        for (key, tool) in [
+            ('1', Tool::Select),
+            ('2', Tool::Box),
+            ('3', Tool::Diamond),
+            ('4', Tool::Ellipse),
+            ('5', Tool::Arrow),
+            ('6', Tool::Line),
+            ('7', Tool::Pen),
+            ('8', Tool::Text),
+            ('9', Tool::Note),
+            ('0', Tool::Eraser),
+            ('h', Tool::Hand),
+        ] {
+            press(&mut app, KeyCode::Char(key));
+            assert_eq!(app.editor.tool, tool, "tecla {key}");
+        }
+        let zoom = app.view.zoom;
+        press(&mut app, KeyCode::Char('0'));
+        assert_eq!(app.view.zoom, zoom, "0 ya no cambia el zoom");
+        press(&mut app, KeyCode::Char('r'));
+        assert_eq!(app.editor.tool, Tool::Eraser, "las letras ya no cambian de herramienta");
+    }
+
+    #[test]
     fn f_and_shift_1_fit_the_whole_board() {
         for key in ['f', '!'] {
             let mut app = app();
@@ -518,6 +609,7 @@ mod tests {
         app.key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::SUPER));
         assert_eq!(app.view.zoom, 1.0);
         assert_ne!(zoom, 1.0);
+        assert_eq!(app.editor.tool, Tool::Hand, "⌘0 es zoom, no borrador");
     }
 
     #[test]
