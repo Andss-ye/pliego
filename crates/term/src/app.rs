@@ -13,6 +13,7 @@ use tiny_skia::Pixmap;
 use crate::braille;
 use crate::cli;
 use crate::editor::{Editor, Outcome};
+use crate::tiles::{self, Tiles};
 use crate::ui::{self, Overlay};
 
 pub struct App {
@@ -33,6 +34,8 @@ pub struct App {
     last_text: String,
     /// Cambios que no se pudieron guardar (el archivo tenía un error); se reintentan.
     pending: Vec<Change>,
+    /// Lo que la terminal ya tiene del tablero y de la interfaz.
+    tiles: Tiles,
 }
 
 impl App {
@@ -55,6 +58,7 @@ impl App {
             editor: Editor::default(),
             last_text: String::new(),
             pending: Vec::new(),
+            tiles: Tiles::default(),
         }
     }
 
@@ -158,8 +162,11 @@ impl App {
         self.size = (size.columns, size.rows);
         if self.braille {
             self.cell = (2.0, 4.0);
+        } else if size.width > 0 && size.height > 0 && size.columns > 0 && size.rows > 0 {
+            self.cell = tiles::cell_size((size.width, size.height), (size.columns, size.rows));
         }
         let (w, h) = self.pixels();
+        // Solo el modo Braille dibuja la pantalla entera; con Kitty se dibuja por mosaicos.
         if self.braille && self.pixmap.as_ref().is_none_or(|p| (p.width(), p.height()) != (w, h)) {
             self.pixmap = Pixmap::new(w.max(1), h.max(1));
         }
@@ -354,6 +361,21 @@ impl App {
             out.write_all(text.as_bytes())?;
             return out.flush();
         }
+        // Solo lo que cambió: los mosaicos sucios del tablero y las piezas de la interfaz.
+        let mut bytes = b"\x1b[?2026h".to_vec();
+        let frame = tiles::Frame {
+            doc: &doc,
+            view: self.view,
+            screen,
+            cell: self.cell,
+        };
+        self.tiles.frame(&frame, &mut self.renderer, &mut bytes);
+        if bytes.len() == 8 {
+            return Ok(());
+        }
+        bytes.extend_from_slice(b"\x1b[?2026l");
+        out.write_all(&bytes)?;
+        out.flush()?;
         Ok(())
     }
 }

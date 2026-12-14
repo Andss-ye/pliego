@@ -1,0 +1,300 @@
+//! Capa Kitty por mosaicos: el tablero, ya con el zoom, se corta en cuadrados de `TILE` píxeles
+//! fijos al tablero. Solo se dibujan y suben los que cambian; mover la vista solo los recoloca.
+
+use std::collections::HashMap;
+use std::hash::Hasher as _;
+
+use pliego_core::Doc;
+use pliego_render::{Renderer, View, bounds, fingerprint};
+use tiny_skia::Pixmap;
+
+use crate::kitty::{self, Place};
+
+/// Lado de un mosaico en píxeles.
+pub const TILE: u32 = 256;
+const FIRST_ID: u32 = kitty::TILE_IDS;
+
+/// Rectángulo x0, y0, x1, y1.
+type Rect = (f32, f32, f32, f32);
+
+/// Lo que se dibujó de cada elemento en el cuadro anterior.
+struct Seen {
+    print: u64,
+    bounds: Rect,
+}
+
+struct Tile {
+    id: u32,
+    /// Sus píxeles siguen valiendo; si no, hay que dibujarlo otra vez antes de mostrarlo.
+    fresh: bool,
+    place: Option<Place>,
+    used: u64,
+}
+
+/// Lo que hace falta para armar un cuadro.
+pub struct Frame<'a> {
+    pub doc: &'a Doc,
+    pub view: View,
+    /// Tamaño de la pantalla en píxeles y de una celda.
+    pub screen: (u32, u32),
+    pub cell: (f32, f32),
+}
+
+pub struct Tiles {
+    zoom: f32,
+    seen: HashMap<String, Seen>,
+    tiles: HashMap<(i64, i64), Tile>,
+    spare: Vec<u32>,
+    next_id: u32,
+    clock: u64,
+    buf: Pixmap,
+}
+
+impl Default for Tiles {
+    fn default() -> Self {
+        Tiles {
+            zoom: 0.0,
+            seen: HashMap::new(),
+            tiles: HashMap::new(),
+            spare: Vec::new(),
+            next_id: FIRST_ID,
+            clock: 0,
+            buf: Pixmap::new(TILE, TILE).expect("un mosaico tiene tamaño"),
+        }
+    }
+}
+
+impl Tiles {
+    /// Agrega a `out` los bytes del cuadro y devuelve qué mosaicos se dibujaron.
+    pub fn frame(&mut self, f: &Frame, renderer: &mut Renderer, out: &mut Vec<u8>) -> Vec<(i64, i64)> {
+        self.clock += 1;
+        let z = f.view.zoom;
+        if z != self.zoom {
+            // Lo guardado era de otro zoom: no sirve.
+            for t in self.tiles.values() {
+                kitty::free(out, t.id);
+                self.spare.push(t.id);
+            }
+            self.tiles.clear();
+            self.zoom = z;
+        }
+        let dirty: Vec<Rect> = self.changes(f.doc).into_iter().map(|r| scaled(r, z)).collect();
+        let shift = (f.view.x * z, f.view.y * z);
+        for (&key, tile) in &mut self.tiles {
+            if tile.fresh && dirty.iter().any(|r| touches(key, *r)) {
+                tile.fresh = false;
+            }
+        }
+
+        let origin = (shift.0.round() as i64, shift.1.round() as i64);
+        let (w, h) = (f.screen.0 as i64, f.screen.1 as i64);
+        let t = TILE as i64;
+        let (i0, i1) = (origin.0.div_euclid(t), (origin.0 + w - 1).div_euclid(t));
+        let (j0, j1) = (origin.1.div_euclid(t), (origin.1 + h - 1).div_euclid(t));
+        let mut drawn = Vec::new();
+        for j in j0..=j1 {
+            for i in i0..=i1 {
+                let key = (i, j);
+                if !self.tiles.get(&key).is_some_and(|t| t.fresh) {
+                    self.draw(f, renderer, key, shift);
+                    let id = match self.tiles.get(&key) {
+                        Some(t) => t.id,
+                        None => self.spare.pop().unwrap_or_else(|| {
+                            self.next_id += 1;
+                            self.next_id - 1
+                        }),
+                    };
+                    kitty::upload(out, id, self.buf.data(), TILE, TILE);
+                    self.tiles.insert(
+                        key,
+                        Tile {
+                            id,
+                            fresh: true,
+                            place: None,
+                            used: 0,
+                        },
+                    );
+                    drawn.push(key);
+                }
+                let tile = self.tiles.get_mut(&key).expect("recién guardado");
+                tile.used = self.clock;
+                let at = place(key, origin, f.screen, f.cell);
+                if tile.place != Some(at) {
+                    kitty::place(out, tile.id, at);
+                    tile.place = Some(at);
+                }
+            }
+        }
+        // Los que salieron de la vista se esconden y quedan guardados para cuando vuelvan.
+        for t in self.tiles.values_mut() {
+            if t.used != self.clock && t.place.take().is_some() {
+                kitty::hide(out, t.id);
+            }
+        }
+        drawn
+    }
+
+    /// Zonas del tablero que cambiaron desde el cuadro anterior.
+    fn changes(&mut self, doc: &Doc) -> Vec<Rect> {
+        let mut dirty = Vec::new();
+        let mut seen = HashMap::with_capacity(doc.items.len());
+        let mut below = "";
+        for item in &doc.items {
+            let Some(b) = bounds(doc, item) else {
+                continue;
+            };
+            // Con el id del que queda debajo, cambiar el orden también cambia la huella.
+            let print = fingerprint(doc, item) ^ {
+                let mut h = std::collections::hash_map::DefaultHasher::new();
+                h.write(below.as_bytes());
+                h.finish()
+            };
+            below = &item.id;
+            match self.seen.remove(&item.id) {
+                Some(old) if old.print == print => {}
+                Some(old) => dirty.extend([old.bounds, b]),
+                None => dirty.push(b),
+            }
+            seen.insert(item.id.clone(), Seen { print, bounds: b });
+        }
+        dirty.extend(self.seen.drain().map(|(_, old)| old.bounds));
+        self.seen = seen;
+        dirty
+    }
+
+    /// Dibuja el mosaico `key` en el búfer.
+    fn draw(&mut self, f: &Frame, renderer: &mut Renderer, key: (i64, i64), _shift: (f32, f32)) {
+        let (ox, oy) = ((key.0 * TILE as i64) as f32, (key.1 * TILE as i64) as f32);
+        let z = f.view.zoom;
+        renderer.render(
+            f.doc,
+            &mut self.buf,
+            View {
+                x: ox / z,
+                y: oy / z,
+                zoom: z,
+            },
+        );
+    }
+}
+
+fn scaled(r: Rect, z: f32) -> Rect {
+    (r.0 * z, r.1 * z, r.2 * z, r.3 * z)
+}
+
+/// Si el rectángulo del plano `r` toca el mosaico `key`.
+fn touches(key: (i64, i64), r: Rect) -> bool {
+    let t = TILE as f32;
+    let (x0, y0) = (key.0 as f32 * t, key.1 as f32 * t);
+    r.0 < x0 + t && r.2 > x0 && r.1 < y0 + t && r.3 > y0
+}
+
+/// Tamaño de una celda en píxeles enteros: algunas terminales suman su borde a los píxeles de la
+/// ventana, y un tamaño con decimales correría los mosaicos de cada columna.
+pub fn cell_size(pixels: (u16, u16), cells: (u16, u16)) -> (f32, f32) {
+    (
+        (pixels.0 / cells.0.max(1)).max(1) as f32,
+        (pixels.1 / cells.1.max(1)).max(1) as f32,
+    )
+}
+
+/// Dónde va el mosaico `key` con la vista en `origin` (píxeles del plano): su parte visible.
+fn place(key: (i64, i64), origin: (i64, i64), screen: (u32, u32), cell: (f32, f32)) -> Place {
+    let t = TILE as i64;
+    put(
+        (key.0 * t - origin.0, key.1 * t - origin.1),
+        (TILE, TILE),
+        screen,
+        cell,
+        0,
+    )
+}
+
+/// Colocación de una imagen de `size` con su esquina en el píxel `at` de pantalla (puede estar
+/// fuera): celda, desplazamiento dentro de ella y recorte de lo que se ve.
+fn put(at: (i64, i64), size: (u32, u32), screen: (u32, u32), cell: (f32, f32), z: i32) -> Place {
+    let (sx, sy) = at;
+    let (cx, cy) = ((-sx).max(0), (-sy).max(0));
+    let (dx, dy) = (sx.max(0), sy.max(0));
+    let w = (size.0 as i64 - cx).min(screen.0 as i64 - dx).max(1);
+    let h = (size.1 as i64 - cy).min(screen.1 as i64 - dy).max(1);
+    let col = (dx as f32 / cell.0).floor();
+    let row = (dy as f32 / cell.1).floor();
+    let inside =
+        |d: i64, c: f32, n: f32| ((d as f32 - n * c).round().max(0.0) as u32).min((c as u32).saturating_sub(1));
+    Place {
+        cell: (col as u32, row as u32),
+        offset: (inside(dx, cell.0, col), inside(dy, cell.1, row)),
+        crop: (cx as u32, cy as u32, w as u32, h as u32),
+        z,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pliego_core::parse;
+
+    fn frame(doc: &Doc, view: View) -> Frame<'_> {
+        Frame {
+            doc,
+            view,
+            screen: (1000, 600),
+            cell: (10.0, 20.0),
+        }
+    }
+
+    #[test]
+    fn the_tiles_put_together_give_the_same_pixels_as_one_picture() {
+        let doc = parse(
+            "pliego 1\nbox a \"API\" 30 40 300 200 fill=hachure\nellipse b 400 100 200 120\n\
+             arrow x a -> b \"SQL\"\nink i 10,300 200,320 260,500\n",
+        )
+        .unwrap();
+        for zoom in [1.0, 2.0] {
+            let (w, h) = (2 * TILE, 2 * TILE);
+            let view = View { x: 0.0, y: 0.0, zoom };
+            let mut whole = Pixmap::new(w, h).unwrap();
+            Renderer::default().render(&doc, &mut whole, view);
+            let mut tiles = Tiles::default();
+            let mut renderer = Renderer::default();
+            let f = Frame {
+                screen: (w, h),
+                ..frame(&doc, view)
+            };
+            let (mut off, mut worst) = (0, 0);
+            for j in 0..2i64 {
+                for i in 0..2i64 {
+                    tiles.draw(&f, &mut renderer, (i, j), (0.0, 0.0));
+                    for y in 0..TILE {
+                        for x in 0..TILE {
+                            let a = tiles.buf.pixel(x, y).unwrap();
+                            let b = whole.pixel(i as u32 * TILE + x, j as u32 * TILE + y).unwrap();
+                            let d = a
+                                .red()
+                                .abs_diff(b.red())
+                                .max(a.green().abs_diff(b.green()))
+                                .max(a.blue().abs_diff(b.blue()));
+                            if d > 2 {
+                                off += 1;
+                                worst = worst.max(d);
+                            }
+                        }
+                    }
+                }
+            }
+            // tiny-skia recorta distinto un trazo que se sale del lienzo: cambia el suavizado de
+            // píxeles sueltos, no la forma.
+            assert!(
+                off < (w * h / 200) as usize,
+                "zoom {zoom}: {off} píxeles distintos, el peor por {worst}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_cell_size_with_padding_is_snapped_to_whole_pixels() {
+        assert_eq!(cell_size((970, 600), (120, 30)), (8.0, 20.0));
+        assert_eq!(cell_size((960, 600), (120, 30)), (8.0, 20.0));
+    }
+}
