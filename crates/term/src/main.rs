@@ -37,7 +37,8 @@ const USAGE: &str = "uso:
   pliego export <archivo> <salida.png|svg|excalidraw>
   pliego import <a.excalidraw> [b.pliego]
   pliego rex install          agrega «Pliego: abrir tablero» a la paleta de Rex
-  pliego rex uninstall        lo quita";
+  pliego rex uninstall        lo quita
+  pliego --version            escribe la versión";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -52,6 +53,10 @@ fn main() {
     let result = match args.first().map(String::as_str) {
         None | Some("-h" | "--help") => {
             println!("{USAGE}");
+            return;
+        }
+        Some("-V" | "--version") => {
+            println!("pliego {}", env!("CARGO_PKG_VERSION"));
             return;
         }
         Some("add") => cli::add(&file(1)),
