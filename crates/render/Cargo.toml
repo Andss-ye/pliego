@@ -5,6 +5,7 @@ license.workspace = true
 version.workspace = true
 
 [dependencies]
+fontdue = "0.9"
 perfect_freehand = "0.1"
 pliego-core = { version = "0.0.0", path = "../core" }
 roughr = "0.14"
