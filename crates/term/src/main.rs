@@ -70,10 +70,17 @@ fn main() {
         },
         Some("open") => match cli::open(&file(1)) {
             Ok(true) => Ok(()),
-            Ok(false) => view(file(1)),
+            Ok(false) => view(file(1), cli::Host::detect().agent()),
             Err(e) => Err(e),
         },
-        Some(_) => view(file(0)),
+        Some(_) => {
+            let agent = args
+                .iter()
+                .position(|a| a == "--agent")
+                .and_then(|i| args.get(i + 1))
+                .cloned();
+            view(file(0), agent)
+        }
     };
     if let Err(e) = result {
         eprintln!("pliego: {e}");
@@ -81,7 +88,7 @@ fn main() {
     }
 }
 
-fn view(path: PathBuf) -> Result<(), String> {
+fn view(path: PathBuf, agent: Option<String>) -> Result<(), String> {
     // Un `.excalidraw` se abre como su `.pliego` hermano; si no existe, se importa primero.
     let path = if path.extension().is_some_and(|e| e == "excalidraw") {
         let twin = path.with_extension("pliego");
@@ -96,10 +103,10 @@ fn view(path: PathBuf) -> Result<(), String> {
         std::fs::write(&path, "pliego 1\n").map_err(|e| format!("no se pudo crear {}: {e}", path.display()))?;
     }
     let path = path.canonicalize().unwrap_or(path);
-    run(path).map_err(|e| e.to_string())
+    run(path, agent).map_err(|e| e.to_string())
 }
 
-fn run(path: PathBuf) -> io::Result<()> {
+fn run(path: PathBuf, agent: Option<String>) -> io::Result<()> {
     let (tx, rx) = mpsc::channel();
     let input_tx = tx.clone();
     // Se vigila la carpeta: los editores y agentes suelen reemplazar el archivo en vez de editarlo.
@@ -161,6 +168,7 @@ fn run(path: PathBuf) -> io::Result<()> {
 
     let mut app = App::new(path, pixel_mouse);
     app.braille = braille;
+    app.agent = agent.map(|a| cli::Host::from_agent(&a));
     app.reload();
     app.resize();
     app.fit();

@@ -257,6 +257,14 @@ impl Host {
         }
     }
 
+    pub fn from_agent(agent: &str) -> Host {
+        match agent.split_once(':') {
+            Some(("rex", block)) => Host::Rex(block.into()),
+            Some(("cmux", surface)) => Host::Cmux(surface.into()),
+            _ => Host::None,
+        }
+    }
+
     /// Comando que abre `viewer` en un panel a la derecha de este, sin quitarle el foco.
     pub fn split_command(&self, viewer: &[String], cwd: &Path) -> Option<Vec<String>> {
         let cwd = cwd.to_string_lossy().into_owned();
@@ -293,6 +301,22 @@ impl Host {
                 .into(),
             ),
             Host::None => None,
+        }
+    }
+
+    /// Comandos que escriben `text` en el panel del agente y lo envían con Enter.
+    pub fn send_commands(&self, text: &str) -> Vec<Vec<String>> {
+        let to_vec = |parts: &[&str]| parts.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        match self {
+            Host::Rex(block) => vec![
+                to_vec(&["rex", "send", "-b", block, text]),
+                to_vec(&["rex", "send", "-b", block, "\r"]),
+            ],
+            Host::Cmux(surface) => vec![
+                to_vec(&["cmux", "send", "--surface", surface, text]),
+                to_vec(&["cmux", "send-key", "--surface", surface, "enter"]),
+            ],
+            Host::None => Vec::new(),
         }
     }
 }
@@ -506,6 +530,9 @@ mod tests {
         let cmux = Host::Cmux("s1".into());
         let cmd = cmux.split_command(&viewer, Path::new("/")).unwrap();
         assert_eq!(cmd.last().unwrap(), "'/bin/pliego' '/a b/t.pliego'");
+        assert_eq!(rex.send_commands("hola")[1].last().unwrap(), "\r");
+        assert_eq!(Host::from_agent("rex:block:1"), rex);
+        assert_eq!(Host::from_agent(&cmux.agent().unwrap()), cmux);
         assert!(Host::None.split_command(&viewer, Path::new("/")).is_none());
     }
 
