@@ -9,7 +9,7 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use pliego_core::{Change, Doc, End, Item, Look, PathKind, RectKind, Shape, apply};
 use pliego_render::{extent, hit, hit_except};
 
-use crate::ui::Tool;
+use crate::ui::{Panel, Tool, UiAction};
 
 /// Qué pasó después de un evento.
 #[derive(Debug, PartialEq)]
@@ -376,6 +376,71 @@ impl Editor {
         })
     }
 
+    /// Aplica una opción del panel a la selección y al estilo de lo próximo que se dibuje.
+    pub fn style(&mut self, doc: &mut Doc, action: UiAction) -> Outcome {
+        if let UiAction::Tool(tool) = action {
+            self.tool = tool;
+            return Outcome::Redraw;
+        }
+        set_look(&mut self.look, action);
+        // Lo que se está escribiendo aún no está en el archivo: cambia en memoria y se guarda al terminar.
+        let typing = self.editing.as_ref().map(|e| e.id.clone());
+        if let Some(item) = typing
+            .as_ref()
+            .and_then(|id| doc.items.iter_mut().find(|i| &i.id == id))
+        {
+            set_look(&mut item.look, action);
+        }
+        let put: Vec<Item> = self
+            .selected
+            .iter()
+            .filter(|id| Some(*id) != typing.as_ref())
+            .filter_map(|id| find(doc, id))
+            .map(|item| {
+                let mut item = item.clone();
+                set_look(&mut item.look, action);
+                item
+            })
+            .collect();
+        if put.is_empty() {
+            return Outcome::Redraw;
+        }
+        self.commit(
+            doc,
+            Change {
+                put,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// Lo que muestra el panel: el estilo de la primera figura seleccionada o el de la herramienta.
+    pub fn panel(&self, doc: &Doc) -> Option<Panel> {
+        let chosen: Vec<&Item> = self.selected.iter().filter_map(|id| find(doc, id)).collect();
+        if chosen.is_empty() && !self.tool.draws() {
+            return None;
+        }
+        let look = chosen.first().map_or(&self.look, |i| &i.look);
+        let arrows = chosen.iter().any(|i| matches!(i.shape, Shape::Arrow { .. })) || self.tool == Tool::Arrow;
+        let text = chosen
+            .iter()
+            .any(|i| i.label.is_some() || matches!(i.shape, Shape::Text { .. }))
+            || matches!(self.tool, Tool::Text | Tool::Note);
+        Some(Panel {
+            color: match look.color {
+                pliego_core::Color::Named(p) => p,
+                pliego_core::Color::Rgb(_) => pliego_core::Palette::Black,
+            },
+            fill: look.fill,
+            dash: look.dash,
+            size: look.size,
+            style: look.style.unwrap_or(doc.style),
+            font: look.font,
+            head: look.head,
+            arrows,
+            text,
+        })
+    }
     pub fn undo(&mut self, doc: &mut Doc) -> Outcome {
         let Some(change) = self.undo.pop() else {
             return Outcome::Nothing;
@@ -795,6 +860,19 @@ pub fn primary(mods: KeyModifiers, mac: bool) -> bool {
     mods.contains(KeyModifiers::CONTROL) || (mac && mods.contains(KeyModifiers::SUPER))
 }
 
+fn set_look(look: &mut Look, action: UiAction) {
+    match action {
+        UiAction::Color(c) => look.color = pliego_core::Color::Named(c),
+        UiAction::Fill(f) => look.fill = f,
+        UiAction::Dash(d) => look.dash = d,
+        UiAction::Size(s) => look.size = s,
+        UiAction::Style(s) => look.style = Some(s),
+        UiAction::Font(f) => look.font = f,
+        UiAction::Head(h) => look.head = h,
+        UiAction::Tool(_) => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -965,6 +1043,19 @@ mod tests {
     }
 
     #[test]
+    fn style_changes_the_selection_and_the_next_shape() {
+        let mut doc = parse(BOARD).unwrap();
+        let mut ed = Editor {
+            selected: vec!["a".into()],
+            ..Editor::default()
+        };
+        let out = ed.style(&mut doc, UiAction::Color(pliego_core::Palette::Blue));
+        assert!(matches!(out, Outcome::Commit(_)));
+        assert!(write(&doc).unwrap().contains("box a 0 0 100 50 color=blue"));
+        assert_eq!(ed.look.color, pliego_core::Color::Named(pliego_core::Palette::Blue));
+    }
+
+    #[test]
     fn a_marquee_selects_what_is_fully_inside() {
         let mut doc = parse(BOARD).unwrap();
         let mut ed = Editor::default();
@@ -1077,6 +1168,27 @@ mod tests {
         ed.up(&mut doc);
         assert_eq!(ed.selected.len(), 1);
         assert_eq!(ed.tool, Tool::Select);
+    }
+
+    #[test]
+    fn styling_a_new_text_while_typing_saves_it_once() {
+        let mut doc = parse("pliego 1\n").unwrap();
+        let mut ed = Editor {
+            tool: Tool::Text,
+            ..Editor::default()
+        };
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        ed.down(&mut doc, 10.0, 10.0, 4.0, false, t0());
+        ed.key(&mut doc, key(KeyCode::Char('h')));
+        let styled = ed.style(&mut doc, UiAction::Color(pliego_core::Palette::Blue));
+        assert!(!matches!(styled, Outcome::Commit(_)), "no se guarda a medio escribir");
+        ed.key(&mut doc, key(KeyCode::Char('i')));
+        let Some(Outcome::Commit(change)) = ed.key(&mut doc, key(KeyCode::Enter)) else {
+            panic!("debía guardar")
+        };
+        let mut file = parse("pliego 1\n").unwrap();
+        pliego_core::apply(&mut file, &change);
+        assert_eq!(write(&file).unwrap(), "pliego 1\ntext text1 \"hi\" 10 10 color=blue\n");
     }
 
     #[test]

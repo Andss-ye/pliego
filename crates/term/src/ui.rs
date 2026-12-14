@@ -2,6 +2,7 @@
 //! panel de estilo arriba a la derecha, menú ☰, menú del clic derecho, zoom, avisos
 //! y marcas de selección.
 
+use pliego_core::{Dash, Fill, Font, Head, Palette, Size, Style};
 use pliego_render::Glyphs;
 use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
@@ -55,12 +56,39 @@ impl Tool {
             Tool::Frame => return None,
         })
     }
+
+    /// Herramientas que crean algo: con ellas se muestra el panel de estilo.
+    pub fn draws(self) -> bool {
+        !matches!(self, Tool::Hand | Tool::Select | Tool::Eraser)
+    }
 }
 
 /// Lo que se elige en la barra o en el panel.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum UiAction {
     Tool(Tool),
+    Color(Palette),
+    Fill(Fill),
+    Dash(Dash),
+    Size(Size),
+    Style(Style),
+    Font(Font),
+    Head(Head),
+}
+/// Lo que muestra el panel de estilo: el estilo actual y qué secciones aplican.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Panel {
+    pub color: Palette,
+    pub fill: Fill,
+    pub dash: Dash,
+    pub size: Size,
+    pub style: Style,
+    pub font: Font,
+    pub head: Head,
+    /// Hay una flecha seleccionada o la herramienta es flecha: se muestran las puntas.
+    pub arrows: bool,
+    /// Hay texto o la herramienta lo crea: se muestra la letra.
+    pub text: bool,
 }
 
 /// Estado que la interfaz necesita para dibujarse; todo en píxeles de pantalla.
@@ -71,6 +99,7 @@ pub struct UiState {
     /// Píxeles de pantalla por punto: 2 en pantallas Retina.
     pub scale: f32,
     pub tool: Tool,
+    pub panel: Option<Panel>,
     /// Opción bajo el mouse, para resaltarla.
     pub hover: Option<UiAction>,
 }
@@ -94,6 +123,16 @@ const ACCENT_BG: u32 = 0xe0e7ff;
 const HOVER_BG: u32 = 0xf1f1f1;
 const BORDER: u32 = 0xe5e5e5;
 const MUTED: u32 = 0x8a8a8a;
+const PALETTE: [(Palette, u32); 8] = [
+    (Palette::Black, 0x1e1e1e),
+    (Palette::Grey, 0x868e96),
+    (Palette::Red, 0xe03131),
+    (Palette::Orange, 0xf08c00),
+    (Palette::Yellow, 0xe8b10b),
+    (Palette::Green, 0x2f9e44),
+    (Palette::Blue, 0x1971c2),
+    (Palette::Violet, 0x6741d9),
+];
 
 /// Rectángulo en píxeles: x, y, ancho, alto.
 type R = [f32; 4];
@@ -101,6 +140,7 @@ type R = [f32; 4];
 /// Posición de la barra, del panel y de cada opción; la comparten `draw`, `hit` y `covers`.
 struct Layout {
     bar: R,
+    panel: Option<R>,
     items: Vec<(R, UiAction)>,
 }
 
@@ -120,7 +160,47 @@ fn layout(ui: &UiState) -> Layout {
         let x = bar[0] + pad + i as f32 * (btn + gap);
         items.push(([x, bar[1] + pad, btn, btn], UiAction::Tool(*t)));
     }
-    Layout { bar, items }
+    let Some(p) = &ui.panel else {
+        return Layout {
+            bar,
+            panel: None,
+            items,
+        };
+    };
+    let colors = PALETTE.map(|(c, _)| UiAction::Color(c));
+    let fills = [Fill::None, Fill::Semi, Fill::Solid, Fill::Hachure].map(UiAction::Fill);
+    let dashes = [Dash::Solid, Dash::Dashed, Dash::Dotted].map(UiAction::Dash);
+    let sizes = [Size::S, Size::M, Size::L, Size::Xl].map(UiAction::Size);
+    let styles = [Style::Sketch, Style::Draw, Style::Clean].map(UiAction::Style);
+    let fonts = [Font::Hand, Font::Sans, Font::Mono].map(UiAction::Font);
+    let heads = [Head::None, Head::Start, Head::End, Head::Both].map(UiAction::Head);
+    let mut rows: Vec<&[UiAction]> = vec![&colors, &fills, &dashes, &sizes, &styles];
+    if p.text {
+        rows.push(&fonts);
+    }
+    if p.arrows {
+        rows.push(&heads);
+    }
+    let (w, row_h, sep) = (176.0 * s, 26.0 * s, 6.0 * s);
+    let x0 = ui.width - 12.0 * s - w;
+    let mut y = 12.0 * s + pad + 2.0 * s;
+    for acts in &rows {
+        let n = acts.len() as f32;
+        let g = if acts.len() >= 8 { 0.0 } else { gap };
+        let cw = (w - 2.0 * (pad + 2.0 * s) - g * (n - 1.0)) / n;
+        for (i, a) in acts.iter().enumerate() {
+            let x = x0 + pad + 2.0 * s + i as f32 * (cw + g);
+            items.push(([x, y, cw, row_h], *a));
+        }
+        y += row_h + sep;
+    }
+    let top = 12.0 * s;
+    let panel = [x0, top, w, y - sep + pad + 2.0 * s - top];
+    Layout {
+        bar,
+        panel: Some(panel),
+        items,
+    }
 }
 
 /// Dibuja la barra, el panel, los menús, el zoom y los avisos.
@@ -128,6 +208,9 @@ pub fn draw(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs) {
     let l = layout(ui);
     let s = ui.scale;
     card(pixmap, l.bar, s);
+    if let Some(p) = l.panel {
+        card(pixmap, p, s);
+    }
     for &(r, a) in &l.items {
         item(pixmap, ui, glyphs, r, a);
     }
@@ -137,7 +220,8 @@ pub fn draw(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs) {
 pub fn regions(ui: &UiState, _glyphs: &Glyphs) -> Vec<R> {
     let l = layout(ui);
     let s = ui.scale;
-    let out = vec![l.bar];
+    let mut out = vec![l.bar];
+    out.extend(l.panel);
     let e = 6.0 * s;
     out.into_iter()
         .map(|r| [r[0] - e, r[1] - e, r[2] + 2.0 * e, r[3] + 2.0 * e])
@@ -148,7 +232,8 @@ pub fn regions(ui: &UiState, _glyphs: &Glyphs) -> Vec<R> {
 fn item(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs, r: R, a: UiAction) {
     let s = ui.scale;
     let on = is_active(ui, a);
-    let bg = if on {
+    let swatch = matches!(a, UiAction::Color(_));
+    let bg = if on && !swatch {
         Some(ACCENT_BG)
     } else if ui.hover == Some(a) {
         Some(HOVER_BG)
@@ -163,8 +248,9 @@ fn item(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs, r: R, a: UiActio
     let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     icon(pixmap, a, (cx - 10.0 * s, cy - 10.0 * s), on, s);
     // Número de la herramienta en la esquina, como en Excalidraw.
-    let UiAction::Tool(t) = a;
-    if let Some(k) = t.key() {
+    if let UiAction::Tool(t) = a
+        && let Some(k) = t.key()
+    {
         let mut buf = [0u8; 4];
         let k = k.encode_utf8(&mut buf);
         text_at(
@@ -182,8 +268,20 @@ fn item(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs, r: R, a: UiActio
 
 /// Si la opción es la que está activa: la herramienta actual o el valor del panel.
 fn is_active(ui: &UiState, a: UiAction) -> bool {
-    let UiAction::Tool(t) = a;
-    t == ui.tool
+    if let UiAction::Tool(t) = a {
+        return t == ui.tool;
+    }
+    let Some(p) = &ui.panel else { return false };
+    match a {
+        UiAction::Color(v) => v == p.color,
+        UiAction::Fill(v) => v == p.fill,
+        UiAction::Dash(v) => v == p.dash,
+        UiAction::Size(v) => v == p.size,
+        UiAction::Style(v) => v == p.style,
+        UiAction::Font(v) => v == p.font,
+        UiAction::Head(v) => v == p.head,
+        UiAction::Tool(_) => false,
+    }
 }
 
 /// Qué opción hay en el punto (x, y) de la pantalla, si hay alguna.
@@ -195,7 +293,7 @@ pub fn hit(ui: &UiState, x: f32, y: f32) -> Option<UiAction> {
 /// Si (x, y) cae sobre la barra o el panel, aunque no sea sobre una opción: ahí no se dibuja.
 pub fn covers(ui: &UiState, x: f32, y: f32) -> bool {
     let l = layout(ui);
-    has(l.bar, x, y)
+    has(l.bar, x, y) || l.panel.is_some_and(|p| has(p, x, y))
 }
 
 /// Dibuja las marcas de selección, las asas, el recuadro de selección y el resaltado.
@@ -359,6 +457,11 @@ impl Ic {
         }
         self
     }
+    fn dot(&mut self, x: f32, y: f32, r: f32) -> &mut Self {
+        let (x, y) = self.p(x, y);
+        self.pb.push_circle(x, y, r * self.k);
+        self
+    }
     fn finish(self) -> Option<Path> {
         self.pb.finish()
     }
@@ -373,6 +476,108 @@ fn icon(pm: &mut Pixmap, a: UiAction, o: (f32, f32), on: bool, s: f32) {
     match a {
         UiAction::Tool(t) => {
             tool_path(&mut i, t);
+            stroke(pm, i, w, ink);
+        }
+        UiAction::Color(c) => {
+            let hex = PALETTE.iter().find(|(p, _)| *p == c).map_or(INK, |(_, h)| *h);
+            fill(pm, i.dot(10.0, 10.0, 5.5).clone(), color(hex, 1.0));
+            if on {
+                stroke(pm, mk().dot(10.0, 10.0, 8.3).clone(), 1.5 * s, color(hex, 1.0));
+            }
+        }
+        UiAction::Fill(f) => {
+            match f {
+                Fill::Semi => fill(
+                    pm,
+                    i.rr(4.0, 4.0, 12.0, 12.0, 2.5).clone(),
+                    color(if on { ACCENT } else { INK }, 0.2),
+                ),
+                Fill::Solid => fill(pm, i.rr(4.0, 4.0, 12.0, 12.0, 2.5).clone(), ink),
+                Fill::Hachure | Fill::Cross => {
+                    i.m(4.0, 10.0)
+                        .l(10.0, 4.0)
+                        .m(4.0, 16.0)
+                        .l(16.0, 4.0)
+                        .m(10.0, 16.0)
+                        .l(16.0, 10.0);
+                    stroke(pm, i, 1.25 * s, ink);
+                }
+                Fill::None => {}
+            }
+            stroke(pm, mk().rr(4.0, 4.0, 12.0, 12.0, 2.5).clone(), w, ink);
+        }
+        UiAction::Dash(d) => {
+            match d {
+                Dash::Solid => i.m(3.0, 10.0).l(17.0, 10.0),
+                Dash::Dashed => i
+                    .m(3.0, 10.0)
+                    .l(7.0, 10.0)
+                    .m(9.0, 10.0)
+                    .l(13.0, 10.0)
+                    .m(15.0, 10.0)
+                    .l(17.0, 10.0),
+                Dash::Dotted => i
+                    .dot(4.0, 10.0, 0.5)
+                    .dot(8.0, 10.0, 0.5)
+                    .dot(12.0, 10.0, 0.5)
+                    .dot(16.0, 10.0, 0.5),
+            };
+            stroke(pm, i, w, ink);
+        }
+        UiAction::Size(z) => {
+            let t = match z {
+                Size::S => 1.25,
+                Size::M => 2.25,
+                Size::L => 3.5,
+                Size::Xl => 5.0,
+            };
+            stroke(pm, i.m(4.5, 10.0).l(15.5, 10.0).clone(), t * s, ink);
+        }
+        UiAction::Style(st) => match st {
+            Style::Sketch => {
+                i.m(3.0, 11.0)
+                    .c(6.0, 7.5, 8.0, 13.0, 11.0, 10.0)
+                    .c(13.0, 8.0, 15.0, 9.5, 17.0, 8.5);
+                i.m(3.0, 12.5)
+                    .c(6.0, 9.5, 8.5, 14.5, 11.5, 11.5)
+                    .c(13.5, 9.5, 15.5, 11.0, 17.0, 10.0);
+                stroke(pm, i, 1.25 * s, ink);
+            }
+            Style::Draw => {
+                i.m(3.0, 13.0)
+                    .c(7.0, 4.0, 12.0, 15.0, 17.0, 7.0)
+                    .c(12.0, 17.5, 7.0, 9.5, 3.0, 13.0)
+                    .z();
+                fill(pm, i, ink);
+            }
+            Style::Clean => stroke(pm, i.m(3.5, 14.5).l(16.5, 5.5).clone(), w, ink),
+        },
+        UiAction::Font(f) => {
+            match f {
+                Font::Hand => i
+                    .m(3.0, 12.0)
+                    .c(4.5, 5.0, 7.0, 5.0, 8.0, 10.0)
+                    .c(9.0, 15.0, 11.0, 15.0, 12.0, 10.0)
+                    .c(12.8, 6.5, 15.0, 6.5, 17.0, 9.0),
+                Font::Sans => i.oval(4.0, 8.0, 8.0, 8.0).m(12.0, 6.0).l(12.0, 16.0),
+                Font::Mono => i
+                    .m(5.5, 4.5)
+                    .l(14.5, 4.5)
+                    .m(10.0, 4.5)
+                    .l(10.0, 15.5)
+                    .m(5.5, 15.5)
+                    .l(14.5, 15.5),
+            };
+            stroke(pm, i, w, ink);
+        }
+        UiAction::Head(h) => {
+            i.m(3.5, 10.0).l(16.5, 10.0);
+            if matches!(h, Head::End | Head::Both) {
+                i.m(12.5, 6.0).l(16.5, 10.0).l(12.5, 14.0);
+            }
+            if matches!(h, Head::Start | Head::Both) {
+                i.m(7.5, 6.0).l(3.5, 10.0).l(7.5, 14.0);
+            }
             stroke(pm, i, w, ink);
         }
     }

@@ -208,6 +208,7 @@ impl App {
             height: h as f32,
             scale: self.scale(),
             tool: self.editor.tool,
+            panel: self.editor.panel(&self.doc),
             hover: self.ui_hover,
         }
     }
@@ -316,9 +317,9 @@ impl App {
                 let action = ui::hit(&ui, px, py).filter(|_| !self.braille);
                 if self.on_ui {
                     return match action {
-                        Some(UiAction::Tool(tool)) => {
-                            self.editor.tool = tool;
-                            true
+                        Some(a) => {
+                            let outcome = self.editor.style(&mut self.doc, a);
+                            self.handle(outcome)
                         }
                         None => false,
                     };
