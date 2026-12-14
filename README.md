@@ -9,9 +9,15 @@ A hand-drawn whiteboard that runs natively in your terminal. Sketch, ink and cle
 
 ## Install
 
+macOS and Linux (arm64 and x86_64; any glibc, or musl):
+
 ```sh
-cargo install --path crates/term
+curl --proto '=https' --tlsv1.2 -LsSf https://github.com/Andss-ye/pliego/releases/latest/download/pliego-installer.sh | sh
 ```
+
+It installs `pliego` and `pliego-update` in `~/.local/bin`. Once a day, when you open a board, pliego runs `pliego-update` in the background; the new version is ready the next time you open it. Set `PLIEGO_NO_UPDATE=1` to turn it off.
+
+From source: `cargo install --path crates/term` (no automatic updates).
 
 ## Use
 
