@@ -203,6 +203,53 @@ fn text_element(id: &str, text: &str, look: &Look, container: Option<&str>, g: G
     el
 }
 
+const STYLES: [(&str, Style); 3] = [
+    ("sketch", Style::Sketch),
+    ("draw", Style::Draw),
+    ("clean", Style::Clean),
+];
+const FILLS: [(&str, Fill); 5] = [
+    ("none", Fill::None),
+    ("semi", Fill::Semi),
+    ("solid", Fill::Solid),
+    ("hachure", Fill::Hachure),
+    ("cross", Fill::Cross),
+];
+
+fn style_name(style: Style) -> &'static str {
+    STYLES.iter().find(|(_, s)| *s == style).map_or("sketch", |(n, _)| n)
+}
+
+/// Lo que Excalidraw no representa, para que la vuelta sea exacta.
+fn custom_data(item: &Item) -> Option<Value> {
+    let look = &item.look;
+    let note = matches!(
+        item.shape,
+        Shape::Rect {
+            kind: RectKind::Note,
+            ..
+        }
+    );
+    let synthetic = note || look.fill == Fill::Semi || (look.fill == Fill::Solid && look.bg.is_none());
+    let mut p = Map::new();
+    if let Some(style) = look.style {
+        p.insert("style".into(), json!(style_name(style)));
+    }
+    if synthetic {
+        let fill = FILLS.iter().find(|(_, f)| *f == look.fill).map_or("none", |(n, _)| n);
+        p.insert("fill".into(), json!(fill));
+        p.insert("autoBg".into(), json!(look.bg.is_none()));
+    }
+    if note {
+        p.insert("kind".into(), json!("note"));
+    }
+    if look.align.name().is_none() {
+        let two = |v: f32| (f64::from(v) * 100.0).round() / 100.0;
+        p.insert("align".into(), json!([two(look.align.x), two(look.align.y)]));
+    }
+    (!p.is_empty()).then(|| json!({"pliego": p}))
+}
+
 /// Id libre para el texto de una figura o flecha.
 fn fresh(used: &mut HashSet<String>, base: &str) -> String {
     let mut id = format!("{base}-texto");
@@ -335,6 +382,9 @@ pub fn to_excalidraw(doc: &Doc) -> String {
                 (el, g)
             }
         };
+        if let Some(custom) = custom_data(item) {
+            el.insert("customData".into(), custom);
+        }
         el.insert(
             "boundElements".into(),
             if bound.is_empty() {
@@ -364,7 +414,10 @@ pub fn to_excalidraw(doc: &Doc) -> String {
         }
     }
 
-    let app_state = object(json!({"viewBackgroundColor": "#fbfaf7"}));
+    let mut app_state = object(json!({"viewBackgroundColor": "#fbfaf7"}));
+    if doc.style != Style::Sketch {
+        app_state.insert("pliego".into(), json!({"style": style_name(doc.style)}));
+    }
     json!({
         "type": "excalidraw",
         "version": 2,
@@ -482,6 +535,19 @@ fn convert(o: &Obj, label: Option<&Obj>, id: String, targets: &HashMap<&str, &st
         };
         look.bg = (bg != color).then_some(bg);
     }
+    let custom = o
+        .get("customData")
+        .and_then(|c| c.get("pliego"))
+        .and_then(Value::as_object);
+    if let Some(p) = custom {
+        look.style = STYLES.iter().find(|(n, _)| *n == txt(p, "style")).map(|(_, s)| *s);
+        if let Some((_, fill)) = FILLS.iter().find(|(n, _)| *n == txt(p, "fill")) {
+            look.fill = *fill;
+        }
+        if p.get("autoBg").and_then(Value::as_bool) == Some(true) {
+            look.bg = None;
+        }
+    }
 
     let mut text = label.map(text_of).filter(|t| !t.is_empty());
     if let Some(t) = label {
@@ -533,6 +599,7 @@ fn convert(o: &Obj, label: Option<&Obj>, id: String, targets: &HashMap<&str, &st
                     text = Some(txt(o, "name").to_string()).filter(|n| !n.is_empty());
                     RectKind::Frame
                 }
+                _ if custom.is_some_and(|p| txt(p, "kind") == "note") => RectKind::Note,
                 _ => RectKind::Box,
             };
             Shape::Rect {
@@ -648,6 +715,10 @@ pub fn from_excalidraw(json: &str) -> Result<(Doc, usize), String> {
             convert(kept[i], label, finals[&i].clone(), &targets)
         })
         .collect();
-    let style = Style::default();
+    let style = root
+        .pointer("/appState/pliego/style")
+        .and_then(Value::as_str)
+        .and_then(|name| STYLES.iter().find(|(n, _)| *n == name))
+        .map_or(Style::default(), |(_, s)| *s);
     Ok((Doc { style, items }, skipped))
 }
