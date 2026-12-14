@@ -5,11 +5,12 @@ use std::path::PathBuf;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
 use crossterm::terminal;
-use pliego_core::{Doc, parse};
+use pliego_core::{Change, Doc, apply, parse, write};
 use pliego_render::{Renderer, View, board_bounds, extent};
 use tiny_skia::Pixmap;
 
 use crate::braille;
+use crate::cli;
 use crate::editor::{Editor, Outcome};
 use crate::ui::{self, Overlay};
 
@@ -29,6 +30,8 @@ pub struct App {
     pub editor: Editor,
     /// Último texto leído o escrito: un aviso del archivo con este mismo texto es nuestro.
     last_text: String,
+    /// Cambios que no se pudieron guardar (el archivo tenía un error); se reintentan.
+    pending: Vec<Change>,
 }
 
 impl App {
@@ -50,6 +53,7 @@ impl App {
             braille: false,
             editor: Editor::default(),
             last_text: String::new(),
+            pending: Vec::new(),
         }
     }
 
@@ -70,6 +74,12 @@ impl App {
                 self.doc = doc;
                 self.last_text = text;
                 self.error = None;
+                self.editor
+                    .selected
+                    .retain(|id| self.doc.items.iter().any(|i| &i.id == id));
+                if !self.pending.is_empty() {
+                    self.save(None);
+                }
             }
             // Si el archivo está a medio escribir o tiene un error, se sigue mostrando el último tablero válido.
             Err(e) => self.error = Some(e.to_string()),
@@ -77,9 +87,53 @@ impl App {
         true
     }
 
+    /// Guarda `change` (y lo pendiente) sobre lo que hay ahora en el archivo, sin pisar cambios ajenos.
+    fn save(&mut self, change: Option<Change>) {
+        self.pending.extend(change);
+        let pending = self.pending.clone();
+        let mut refused: Option<String> = None;
+        let result = cli::commit(&self.path, |text| {
+            let base = parse(text).map_err(|e| format!("sin guardar: el archivo tiene un error en la {e}"))?;
+            refused = None;
+            let mut doc = base.clone();
+            for change in &pending {
+                apply(&mut doc, change);
+            }
+            if write(&doc).is_err() {
+                // Algún cambio no se puede escribir: se aplican uno por uno y se deja fuera solo ese.
+                doc = base;
+                for change in &pending {
+                    let mut next = doc.clone();
+                    apply(&mut next, change);
+                    match write(&next) {
+                        Ok(_) => doc = next,
+                        Err(e) => refused = Some(format!("no se guardó un cambio: {e}")),
+                    }
+                }
+            }
+            let text = write(&doc).map_err(|e| e.to_string())?;
+            Ok((text.clone(), (text, doc)))
+        });
+        match result {
+            Ok((text, doc)) => {
+                self.pending.clear();
+                self.last_text = text;
+                self.doc = doc;
+                if let Some(e) = refused {
+                    self.error = Some(e);
+                }
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
     fn handle(&mut self, outcome: Outcome) -> bool {
         match outcome {
             Outcome::Redraw => true,
+            Outcome::Commit(change) => {
+                self.save(Some(change));
+                true
+            }
         }
     }
 
@@ -253,6 +307,26 @@ mod tests {
 
     fn press(app: &mut App, code: KeyCode) -> Option<bool> {
         app.key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn a_broken_file_keeps_the_change_pending_until_it_is_fixed() {
+        let dir = std::env::temp_dir().join(format!("pliego-pending-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.pliego");
+        std::fs::write(&path, "pliego 1\nbox a 0 0 100 50\n").unwrap();
+        let mut app = App::new(path.clone(), true);
+        app.size = (100, 40);
+        app.reload();
+        std::fs::write(&path, "pliego 1\nbox roto\n").unwrap();
+        app.editor.selected = vec!["a".into()];
+        app.key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "pliego 1\nbox roto\n");
+        assert!(app.error.is_some());
+        std::fs::write(&path, "pliego 1\nbox a 0 0 100 50\nbox b 0 100 10 10\n").unwrap();
+        app.reload();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "pliego 1\nbox b 0 100 10 10\n");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
