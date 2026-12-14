@@ -7,7 +7,7 @@ mod shapes;
 
 use std::collections::HashMap;
 
-use pliego_core::{Color, Doc, Item, Palette, Size};
+use pliego_core::{Color, Doc, Fill, Item, Palette, RectKind, Shape, Size};
 use tiny_skia::{FillRule, Paint, Path, Pixmap, Stroke, StrokeDash, Transform};
 
 pub use shapes::{bounds, ends};
@@ -134,6 +134,30 @@ fn palette(p: Palette) -> u32 {
         Palette::Green => 0x2f9e44,
         Palette::Blue => 0x1971c2,
         Palette::Violet => 0x6741d9,
+    }
+}
+
+/// Tono claro de un color, para rellenos que no tapan el trazo.
+fn tint(color: u32, amount: f32) -> u32 {
+    let mix = |shift: u32| {
+        let c = ((color >> shift) & 255) as f32;
+        ((c + (255.0 - c) * amount) as u32) << shift
+    };
+    mix(16) | mix(8) | mix(0)
+}
+
+fn fill_color(item: &Item) -> u32 {
+    match (item.look.bg, item.look.fill, &item.shape) {
+        (Some(bg), _, _) => color(bg),
+        (
+            None,
+            _,
+            Shape::Rect {
+                kind: RectKind::Note, ..
+            },
+        ) => 0xfff3bf,
+        (None, Fill::Solid, _) => tint(color(item.look.color), 0.55),
+        _ => tint(color(item.look.color), 0.82),
     }
 }
 
