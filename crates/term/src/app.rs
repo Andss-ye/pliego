@@ -34,6 +34,8 @@ pub struct App {
     notice_until: Option<Instant>,
     /// Menú ☰ abierto.
     menu: bool,
+    /// Menú del clic derecho abierto.
+    context: Option<ui::Context>,
     /// Se eligió «Salir» con el mouse.
     pub wants_quit: bool,
     /// Sin gráficos Kitty: el tablero va en caracteres Braille y sin barra ni panel.
@@ -77,6 +79,7 @@ impl App {
             notice: None,
             notice_until: None,
             menu: false,
+            context: None,
             wants_quit: false,
             braille: false,
             glyphs: Glyphs::ui(),
@@ -256,6 +259,7 @@ impl App {
             panel: self.editor.panel(&self.doc),
             hover: self.ui_hover,
             menu: self.menu,
+            context: self.context.clone(),
             toast: match (&self.notice, &self.error) {
                 (Some(text), _) => Some(ui::Toast {
                     text: text.clone(),
@@ -324,8 +328,9 @@ impl App {
             return if self.wants_to_quit() { None } else { Some(true) };
         }
         self.quit_armed = false;
-        if key.code == KeyCode::Esc && self.menu {
+        if key.code == KeyCode::Esc && (self.menu || self.context.is_some()) {
             self.menu = false;
+            self.context = None;
             return Some(true);
         }
         if self.editor.editing.is_some() {
@@ -342,6 +347,11 @@ impl App {
             KeyCode::Char('-') => self.zoom_at(0.8, cx, cy),
             KeyCode::Char('0') if ctrl => self.zoom_at(1.0 / self.view.zoom, cx, cy),
             KeyCode::Char('f' | 'F' | '!') if !ctrl => self.fit(),
+            KeyCode::Char('c' | 'C' | 'ç' | 'Ç')
+                if key.modifiers.contains(KeyModifiers::ALT) && key.modifiers.contains(KeyModifiers::SHIFT) =>
+            {
+                self.run(Command::CopyPng);
+            }
             KeyCode::Left if self.editor.selected.is_empty() => self.pan(-step, 0.0),
             KeyCode::Right if self.editor.selected.is_empty() => self.pan(step, 0.0),
             KeyCode::Up if self.editor.selected.is_empty() => self.pan(0.0, -step),
@@ -380,11 +390,12 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => {
                 let ui = self.ui_state();
                 self.on_ui = !self.braille && ui::covers(&ui, px, py);
-                let open = self.menu;
+                let open = self.menu || self.context.is_some();
                 let action = ui::hit(&ui, px, py).filter(|_| !self.braille);
                 // Un clic fuera de un menú abierto solo lo cierra.
                 if open && !matches!(action, Some(UiAction::Run(_) | UiAction::Menu)) {
                     self.menu = false;
+                    self.context = None;
                     self.on_ui = true;
                     return true;
                 }
@@ -392,10 +403,12 @@ impl App {
                     return match action {
                         Some(UiAction::Menu) => {
                             self.menu = !self.menu;
+                            self.context = None;
                             true
                         }
                         Some(UiAction::Run(cmd)) => {
                             self.menu = false;
+                            self.context = None;
                             self.run(cmd);
                             true
                         }
@@ -412,6 +425,21 @@ impl App {
                 }
                 let outcome = self.editor.down(&mut self.doc, x, y, tol, shift, Instant::now());
                 self.handle(outcome)
+            }
+            MouseEventKind::Down(MouseButton::Right) => {
+                self.menu = false;
+                self.context = None;
+                let Some(i) = pliego_render::hit(&self.doc, x, y, tol) else {
+                    return true;
+                };
+                let id = self.doc.items[i].id.clone();
+                if !self.editor.selected.contains(&id) {
+                    self.editor.selected = vec![id];
+                }
+                let mut items = Vec::new();
+                items.extend([Command::CopyPng, Command::CopySvg, Command::Duplicate, Command::Delete]);
+                self.context = Some(ui::Context { x: px, y: py, items });
+                true
             }
             MouseEventKind::Down(MouseButton::Middle) => {
                 self.drag = Some((px, py));
@@ -454,6 +482,7 @@ impl App {
             let outcome = self.editor.finish_editing(&mut self.doc);
             self.handle(outcome);
         }
+        let selection = (!self.editor.selected.is_empty()).then(|| self.editor.selected.clone());
         match cmd {
             Command::Fit => self.fit(),
             Command::ZoomReset => {
@@ -479,7 +508,27 @@ impl App {
                 };
                 self.notify(notice);
             }
+            Command::CopyPng | Command::CopySvg => {
+                let (clip, name) = match cmd {
+                    Command::CopyPng => (cli::Clip::Png, "PNG"),
+                    _ => (cli::Clip::Svg, "SVG"),
+                };
+                let notice = match cli::copy(&self.doc, selection.as_deref(), clip) {
+                    Ok(()) => format!("copiado como {name}"),
+                    Err(e) => e,
+                };
+                self.notify(notice);
+            }
             Command::Quit => self.wants_quit = self.wants_to_quit(),
+            Command::Duplicate => {
+                let outcome = self.editor.duplicate(&mut self.doc);
+                self.handle(outcome);
+            }
+            Command::Delete => {
+                self.editor
+                    .key(&mut self.doc, KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE))
+                    .map(|o| self.handle(o));
+            }
         }
     }
 
@@ -887,6 +936,23 @@ mod tests {
         let toast = app.ui_state().toast.unwrap();
         assert!(toast.error && toast.text.contains("línea 3"));
         assert!(app.deadline().is_none());
+    }
+
+    #[test]
+    fn quit_and_delete_from_a_menu_work_while_typing() {
+        let path = scratch("menu-quit");
+        std::fs::write(&path, "pliego 1\nbox a \"API\" 0 0 100 50\n").unwrap();
+        let mut app = App::new(path.clone(), true);
+        app.size = (100, 40);
+        app.reload();
+        app.editor.selected = vec!["a".into()];
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(app.editor.editing.is_some());
+        app.run(Command::Delete);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "pliego 1\n");
+        app.run(Command::Quit);
+        assert!(app.wants_quit);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

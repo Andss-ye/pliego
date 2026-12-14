@@ -159,6 +159,75 @@ pub fn import(path: &Path, out: Option<PathBuf>) -> Result<(PathBuf, usize), Str
     Ok((out, skipped))
 }
 
+/// Qué se copia al portapapeles.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Clip {
+    Png,
+    Svg,
+}
+
+/// Copia lo seleccionado (o todo) al portapapeles del sistema.
+pub fn copy(doc: &Doc, only: Option<&[String]>, clip: Clip) -> Result<(), String> {
+    match clip {
+        Clip::Svg => {
+            let text = svg(doc, only).ok_or("no hay nada que copiar")?;
+            let tools: &[(&str, &[&str])] = &[
+                ("pbcopy", &[]),
+                ("wl-copy", &["--type", "image/svg+xml"]),
+                ("xclip", &["-selection", "clipboard", "-t", "image/svg+xml"]),
+            ];
+            for (tool, args) in tools {
+                if pipe(tool, args, text.as_bytes()).is_ok() {
+                    return Ok(());
+                }
+            }
+            Err("no hay portapapeles (pbcopy, wl-copy o xclip)".into())
+        }
+        Clip::Png => {
+            let file = temporary(&std::env::temp_dir().join("pliego-copia.png"));
+            save_png(doc, only, &file)?;
+            let script = format!(
+                "set the clipboard to (read (POSIX file {}) as «class PNGf»)",
+                lua_string(&file.to_string_lossy())
+            );
+            let bytes = std::fs::read(&file).map_err(|e| e.to_string());
+            let done = if cfg!(target_os = "macos") {
+                run(&["osascript".into(), "-e".into(), script]).map(|_| ())
+            } else {
+                let bytes = bytes?;
+                pipe("wl-copy", &["--type", "image/png"], &bytes)
+                    .or_else(|_| pipe("xclip", &["-selection", "clipboard", "-t", "image/png"], &bytes))
+            };
+            let _ = std::fs::remove_file(&file);
+            done.map_err(|_| "no se pudo copiar la imagen al portapapeles".into())
+        }
+    }
+}
+
+/// Ejecuta `tool` con `input` por la entrada estándar.
+fn pipe(tool: &str, args: &[&str], input: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    let mut child = Command::new(tool)
+        .args(args)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    child
+        .stdin
+        .take()
+        .ok_or("sin entrada")?
+        .write_all(input)
+        .map_err(|e| e.to_string())?;
+    let status = child.wait().map_err(|e| e.to_string())?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("{tool} falló"))
+    }
+}
+
 /// Dónde vive pliego: el multiplexor y el panel desde el que se llamó.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Host {
