@@ -2,8 +2,9 @@
 
 use std::io::{self, Write as _};
 use std::path::PathBuf;
+use std::time::Instant;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use crossterm::terminal;
 use pliego_core::{Change, Doc, apply, parse, write};
 use pliego_render::{Renderer, View, board_bounds, extent};
@@ -117,8 +118,12 @@ impl App {
         match result {
             Ok((text, doc)) => {
                 self.pending.clear();
-                self.last_text = text;
-                self.doc = doc;
+                // Ocupado (arrastrando o escribiendo), el tablero en memoria no cambia; sin marcar el
+                // texto como propio, el aviso del archivo lo recarga con lo que se mezcló.
+                if !self.editor.busy() {
+                    self.last_text = text;
+                    self.doc = doc;
+                }
                 if let Some(e) = refused {
                     self.error = Some(e);
                 }
@@ -129,6 +134,7 @@ impl App {
 
     fn handle(&mut self, outcome: Outcome) -> bool {
         match outcome {
+            Outcome::Nothing => false,
             Outcome::Redraw => true,
             Outcome::Commit(change) => {
                 self.save(Some(change));
@@ -195,6 +201,15 @@ impl App {
         self.view.y += dy / self.view.zoom;
     }
 
+    fn world(&self, px: f32, py: f32) -> (f32, f32) {
+        (self.view.x + px / self.view.zoom, self.view.y + py / self.view.zoom)
+    }
+
+    /// Margen para tocar trazos finos: 6 puntos de pantalla, en unidades del mundo.
+    fn tolerance(&self) -> f32 {
+        6.0 * self.scale() / self.view.zoom
+    }
+
     /// `None` para salir, `Some(true)` si hay que volver a dibujar.
     pub fn key(&mut self, key: KeyEvent) -> Option<bool> {
         let ctrl = crate::editor::primary(key.modifiers, self.editor.mac);
@@ -230,6 +245,8 @@ impl App {
         } else {
             (column as f32 * self.cell.0, row as f32 * self.cell.1)
         };
+        let (x, y) = self.world(px, py);
+        let tol = self.tolerance();
         // Cada paso de la rueda es pequeño: el trackpad manda muchos y el movimiento queda continuo.
         let step = self.cell.1;
         // La rueda no trae ⌘: en macOS el zoom es ⌥ o Ctrl + rueda; en Linux y Windows, Ctrl.
@@ -245,6 +262,18 @@ impl App {
             MouseEventKind::ScrollDown => self.scroll(0.0, step),
             MouseEventKind::ScrollLeft => self.scroll(-step, 0.0),
             MouseEventKind::ScrollRight => self.scroll(step, 0.0),
+            MouseEventKind::Down(MouseButton::Left) => {
+                let outcome = self.editor.down(&mut self.doc, x, y, tol, shift, Instant::now());
+                self.handle(outcome)
+            }
+            MouseEventKind::Drag(MouseButton::Left) => {
+                let outcome = self.editor.drag(&mut self.doc, x, y, tol);
+                self.handle(outcome)
+            }
+            MouseEventKind::Up(_) => {
+                let outcome = self.editor.up(&mut self.doc);
+                self.handle(outcome)
+            }
             _ => false,
         }
     }
@@ -271,6 +300,7 @@ impl App {
         };
         Overlay {
             selected: self.editor.selected.iter().filter_map(item_box).collect(),
+            marquee: self.editor.marquee().map(screen),
             ..Default::default()
         }
     }
