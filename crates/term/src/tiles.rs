@@ -437,6 +437,52 @@ mod tests {
     }
 
     #[test]
+    fn moving_a_box_redraws_only_where_it_was_and_where_it_is() {
+        let o = Overlay::default();
+        let before = parse("pliego 1\nbox a 20 20 100 60\nbox far 900 500 50 50\n").unwrap();
+        let mut tiles = Tiles::default();
+        let mut r = Renderer::default();
+        let mut out = Vec::new();
+        assert_eq!(
+            tiles.frame(&frame(&before, at(0.0, 0.0), &o), &mut r, &mut out).len(),
+            12
+        );
+        let after = parse("pliego 1\nbox a 300 20 100 60\nbox far 900 500 50 50\n").unwrap();
+        let mut drawn = tiles.frame(&frame(&after, at(0.0, 0.0), &o), &mut r, &mut out);
+        drawn.sort();
+        assert_eq!(drawn, vec![(0, 0), (1, 0)]);
+        assert!(
+            tiles
+                .frame(&frame(&after, at(0.0, 0.0), &o), &mut r, &mut out)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn panning_a_little_draws_nothing_and_only_moves_the_tiles() {
+        let o = Overlay::default();
+        let doc = parse("pliego 1\nbox a 20 20 100 60\n").unwrap();
+        let mut tiles = Tiles::default();
+        let mut r = Renderer::default();
+        let mut out = Vec::new();
+        tiles.frame(&frame(&doc, at(0.0, 0.0), &o), &mut r, &mut out);
+        let mut out = Vec::new();
+        // 1000 px de ancho caben en 4 columnas de mosaicos; 10 px más siguen en las mismas.
+        assert!(
+            tiles
+                .frame(&frame(&doc, at(10.0, 0.0), &o), &mut r, &mut out)
+                .is_empty()
+        );
+        let text = String::from_utf8_lossy(&out);
+        assert!(!text.contains("a=t"), "no sube imágenes");
+        assert!(text.contains("a=p"), "solo las recoloca");
+        assert!(out.len() < 2000, "{} bytes", out.len());
+        // Al bajar 200 px entra una fila nueva: solo esa se dibuja.
+        let drawn = tiles.frame(&frame(&doc, at(10.0, 200.0), &o), &mut r, &mut out);
+        assert!(drawn.iter().all(|k| k.1 == 3) && drawn.len() == 4, "{drawn:?}");
+    }
+
+    #[test]
     fn a_growing_ink_stroke_redraws_only_around_its_tip() {
         let o = Overlay::default();
         let pts = |n: usize| {
@@ -458,6 +504,19 @@ mod tests {
             vec![(2, 0), (3, 0)],
             "el trazo cruza 4 mosaicos y solo cambia la punta"
         );
+    }
+
+    #[test]
+    fn an_arrow_bound_to_a_moved_box_is_redrawn() {
+        let o = Overlay::default();
+        let mut tiles = Tiles::default();
+        let mut r = Renderer::default();
+        let mut out = Vec::new();
+        let doc = parse("pliego 1\nbox a 20 20 60 60\nbox b 20 500 60 60\narrow x a -> b\n").unwrap();
+        tiles.frame(&frame(&doc, at(0.0, 0.0), &o), &mut r, &mut out);
+        let doc = parse("pliego 1\nbox a 20 20 60 60\nbox b 800 500 60 60\narrow x a -> b\n").unwrap();
+        let drawn = tiles.frame(&frame(&doc, at(0.0, 0.0), &o), &mut r, &mut out);
+        assert!(drawn.contains(&(1, 1)), "el medio de la flecha nueva: {drawn:?}");
     }
 
     #[test]
@@ -499,6 +558,32 @@ mod tests {
         }
         assert!(tiles.tiles.len() <= 64, "{}", tiles.tiles.len());
         assert!(String::from_utf8_lossy(&out).contains("d=I"));
+    }
+
+    #[test]
+    fn a_tile_half_off_the_screen_is_cut_and_offset_inside_its_cell() {
+        // La vista empieza en 300: el mosaico 1 (256–511) se ve desde su píxel 44.
+        let p = place((1, 0), (300, 0), (1000, 600), (10.0, 20.0));
+        assert_eq!(p.crop, (44, 0, 212, 256));
+        assert_eq!((p.cell, p.offset), ((0, 0), (0, 0)));
+        // El mosaico 2 empieza en el píxel 212 de pantalla: columna 21 y 2 px dentro.
+        let p = place((2, 0), (300, 0), (1000, 600), (10.0, 20.0));
+        assert_eq!((p.cell, p.offset, p.crop.0), ((21, 0), (2, 0), 0));
+    }
+
+    #[test]
+    fn swapping_the_order_of_two_boxes_redraws_them() {
+        let o = Overlay::default();
+        let mut tiles = Tiles::default();
+        let mut r = Renderer::default();
+        let mut out = Vec::new();
+        let doc = parse("pliego 1\nbox a 20 20 100 60 fill=solid\nbox b 60 40 100 60 fill=solid color=red\n").unwrap();
+        tiles.frame(&frame(&doc, at(0.0, 0.0), &o), &mut r, &mut out);
+        let doc = parse("pliego 1\nbox b 60 40 100 60 fill=solid color=red\nbox a 20 20 100 60 fill=solid\n").unwrap();
+        assert_eq!(
+            tiles.frame(&frame(&doc, at(0.0, 0.0), &o), &mut r, &mut out),
+            vec![(0, 0)]
+        );
     }
 
     #[test]
