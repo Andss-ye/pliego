@@ -3,6 +3,7 @@
 
 mod app;
 mod braille;
+mod cli;
 mod editor;
 
 use std::io::{self, Write as _};
@@ -26,7 +27,8 @@ enum Message {
 }
 
 const USAGE: &str = "uso:
-  pliego <archivo>            abre el tablero en este panel";
+  pliego <archivo>            abre el tablero en este panel
+  pliego add <archivo>        agrega las líneas que llegan por la entrada estándar";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -43,6 +45,7 @@ fn main() {
             println!("{USAGE}");
             return;
         }
+        Some("add") => cli::add(&file(1)),
         Some(_) => view(file(0)),
     };
     if let Err(e) = result {
