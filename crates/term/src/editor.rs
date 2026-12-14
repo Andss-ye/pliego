@@ -20,8 +20,17 @@ pub enum Outcome {
     Commit(Change),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
 enum Gesture {
     Move { from: (f32, f32), ids: Vec<String> },
+    Resize { id: String, corner: Corner },
     Create { id: String, from: (f32, f32) },
     Marquee { from: (f32, f32), to: (f32, f32) },
     Erase,
@@ -78,13 +87,37 @@ impl Editor {
         }
     }
 
+    /// Esquinas con asa: solo con una forma seleccionada.
+    pub fn handles(&self, doc: &Doc) -> Vec<(f32, f32)> {
+        let [id] = self.selected.as_slice() else {
+            return Vec::new();
+        };
+        match doc.items.iter().find(|i| &i.id == id) {
+            Some(
+                item @ Item {
+                    shape: Shape::Rect { .. },
+                    ..
+                },
+            ) => {
+                let Some((x0, y0, x1, y1)) = extent(doc, item) else {
+                    return Vec::new();
+                };
+                vec![(x0, y0), (x1, y0), (x0, y1), (x1, y1)]
+            }
+            _ => Vec::new(),
+        }
+    }
+
     pub fn down(&mut self, doc: &mut Doc, x: f32, y: f32, tol: f32, shift: bool, _now: Instant) -> Outcome {
         let mut out = Outcome::Nothing;
         let start = doc.clone();
         let under = hit(doc, x, y, tol).map(|i| doc.items[i].id.clone());
         let gesture = match self.tool {
             Tool::Select => {
-                if let Some(id) = under {
+                if let Some(corner) = self.corner_at(doc, x, y, tol) {
+                    let id = self.selected[0].clone();
+                    Gesture::Resize { id, corner }
+                } else if let Some(id) = under {
                     if shift {
                         toggle(&mut self.selected, &id);
                     } else if !self.selected.contains(&id) {
@@ -134,6 +167,20 @@ impl Editor {
                     }
                 }
             }
+            Gesture::Resize { id, corner } => {
+                let (Some(orig), Some(now)) = (find(start, id), doc.items.iter_mut().find(|i| &i.id == id)) else {
+                    return Outcome::Nothing;
+                };
+                if let Shape::Rect { x: ox, y: oy, w, h, .. } = orig.shape {
+                    let fixed = match corner {
+                        Corner::TopLeft => (ox + w, oy + h),
+                        Corner::TopRight => (ox, oy + h),
+                        Corner::BottomLeft => (ox + w, oy),
+                        Corner::BottomRight => (ox, oy),
+                    };
+                    set_rect(now, rect(fixed, (x, y)));
+                }
+            }
             Gesture::Create { id, from } => {
                 let from = *from;
                 let target = hit_except(doc, x, y, tol, id)
@@ -171,6 +218,7 @@ impl Editor {
         };
         let touched: Vec<String> = match gesture {
             Gesture::Move { ids, .. } => ids,
+            Gesture::Resize { id, .. } => vec![id],
             Gesture::Create { id, .. } => {
                 self.finish_create(doc, &id);
                 // El lápiz sigue activo para el próximo trazo, como en Excalidraw.
@@ -298,6 +346,20 @@ impl Editor {
             doc.items.remove(at);
             self.selected.retain(|s| s != id);
         }
+    }
+
+    fn corner_at(&self, doc: &Doc, x: f32, y: f32, tol: f32) -> Option<Corner> {
+        let corners = [
+            Corner::TopLeft,
+            Corner::TopRight,
+            Corner::BottomLeft,
+            Corner::BottomRight,
+        ];
+        self.handles(doc)
+            .into_iter()
+            .zip(corners)
+            .find(|((hx, hy), _)| (hx - x).abs() <= tol * 1.5 && (hy - y).abs() <= tol * 1.5)
+            .map(|(_, c)| c)
     }
 
     fn new_item(&self, doc: &Doc, tool: Tool, x: f32, y: f32, under: Option<&str>) -> Item {
