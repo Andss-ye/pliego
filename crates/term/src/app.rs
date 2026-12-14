@@ -14,7 +14,7 @@ use crate::braille;
 use crate::cli;
 use crate::editor::{Editor, Outcome};
 use crate::tiles::{self, Tiles, UiLayer};
-use crate::ui::{self, Overlay, Tool, UiAction, UiState};
+use crate::ui::{self, Command, Overlay, Tool, UiAction, UiState};
 
 pub struct App {
     pub path: PathBuf,
@@ -31,6 +31,11 @@ pub struct App {
     pub pixel_mouse: bool,
     /// Aviso corto en la burbuja hasta la próxima tecla o hasta `notice_until`.
     pub notice: Option<String>,
+    notice_until: Option<Instant>,
+    /// Menú ☰ abierto.
+    menu: bool,
+    /// Se eligió «Salir» con el mouse.
+    pub wants_quit: bool,
     /// Sin gráficos Kitty: el tablero va en caracteres Braille y sin barra ni panel.
     pub braille: bool,
     /// Letra de la interfaz.
@@ -70,6 +75,9 @@ impl App {
             drag: None,
             pixel_mouse,
             notice: None,
+            notice_until: None,
+            menu: false,
+            wants_quit: false,
             braille: false,
             glyphs: Glyphs::ui(),
             editor: Editor::default(),
@@ -175,6 +183,7 @@ impl App {
         }
         self.quit_armed = true;
         self.notice = Some("hay cambios sin guardar (el archivo tiene un error): q otra vez sale y los pierde".into());
+        self.notice_until = None;
         false
     }
 
@@ -212,6 +221,26 @@ impl App {
         )
     }
 
+    /// Muestra un aviso en la burbuja; se va solo a los 3 segundos.
+    pub fn notify(&mut self, text: impl Into<String>) {
+        self.notice = Some(text.into());
+        self.notice_until = Some(Instant::now() + std::time::Duration::from_secs(3));
+    }
+
+    /// Cuándo hay que despertar para quitar el aviso; `None` si no hay nada que esperar.
+    pub fn deadline(&self) -> Option<Instant> {
+        self.notice.as_ref().and(self.notice_until)
+    }
+
+    /// Quita el aviso si ya pasó su tiempo; devuelve si hay que volver a dibujar.
+    pub fn expire(&mut self, now: Instant) -> bool {
+        if self.notice_until.is_some_and(|t| now >= t) {
+            self.notice_until = None;
+            return self.notice.take().is_some();
+        }
+        false
+    }
+
     /// Píxeles de pantalla por punto de interfaz: una celda mide unos 17 puntos de alto.
     fn scale(&self) -> f32 {
         (self.cell.1 / 17.0).max(1.0)
@@ -226,6 +255,7 @@ impl App {
             tool: self.editor.tool,
             panel: self.editor.panel(&self.doc),
             hover: self.ui_hover,
+            menu: self.menu,
             toast: match (&self.notice, &self.error) {
                 (Some(text), _) => Some(ui::Toast {
                     text: text.clone(),
@@ -237,6 +267,7 @@ impl App {
                 }),
                 _ => None,
             },
+            mac: self.editor.mac,
         }
     }
 
@@ -292,11 +323,16 @@ impl App {
             return if self.wants_to_quit() { None } else { Some(true) };
         }
         self.quit_armed = false;
+        if key.code == KeyCode::Esc && self.menu {
+            self.menu = false;
+            return Some(true);
+        }
         if self.editor.editing.is_some() {
             let outcome = self.editor.key(&mut self.doc, key).unwrap_or(Outcome::Nothing);
             return Some(self.handle(outcome));
         }
         let had_notice = self.notice.take().is_some();
+        self.notice_until = None;
         let (w, h) = self.pixels();
         let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
         let step = 60.0 * self.scale();
@@ -343,9 +379,25 @@ impl App {
             MouseEventKind::Down(MouseButton::Left) => {
                 let ui = self.ui_state();
                 self.on_ui = !self.braille && ui::covers(&ui, px, py);
+                let open = self.menu;
                 let action = ui::hit(&ui, px, py).filter(|_| !self.braille);
+                // Un clic fuera de un menú abierto solo lo cierra.
+                if open && !matches!(action, Some(UiAction::Run(_) | UiAction::Menu)) {
+                    self.menu = false;
+                    self.on_ui = true;
+                    return true;
+                }
                 if self.on_ui {
                     return match action {
+                        Some(UiAction::Menu) => {
+                            self.menu = !self.menu;
+                            true
+                        }
+                        Some(UiAction::Run(cmd)) => {
+                            self.menu = false;
+                            self.run(cmd);
+                            true
+                        }
                         Some(a) => {
                             let outcome = self.editor.style(&mut self.doc, a);
                             self.handle(outcome)
@@ -391,6 +443,38 @@ impl App {
                 self.set_cursor(cursor) | changed
             }
             _ => false,
+        }
+    }
+
+    /// Hace lo que se eligió en un menú.
+    pub fn run(&mut self, cmd: Command) {
+        // Un menú cierra la escritura en curso: lo escrito se guarda antes de actuar.
+        if self.editor.editing.is_some() {
+            let outcome = self.editor.finish_editing(&mut self.doc);
+            self.handle(outcome);
+        }
+        match cmd {
+            Command::Fit => self.fit(),
+            Command::ExportPng | Command::ExportSvg | Command::ExportExcalidraw => {
+                let ext = match cmd {
+                    Command::ExportPng => "png",
+                    Command::ExportSvg => "svg",
+                    _ => "excalidraw",
+                };
+                // Nunca sobre el `.excalidraw` original del que se importó: puede tener lo que pliego no lee.
+                let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
+                let out = if ext == "excalidraw" {
+                    self.path.with_file_name(format!("{stem}-pliego.excalidraw"))
+                } else {
+                    self.path.with_extension(ext)
+                };
+                let notice = match cli::export(&self.doc, &out) {
+                    Ok(()) => format!("exportado en {}", out.display()),
+                    Err(e) => e,
+                };
+                self.notify(notice);
+            }
+            Command::Quit => self.wants_quit = self.wants_to_quit(),
         }
     }
 
@@ -755,6 +839,70 @@ mod tests {
         assert_ne!(app.view.y, y, "mueve el tablero");
         app.mouse(MouseEventKind::ScrollUp, 100, 100, KeyModifiers::CONTROL);
         assert!(app.view.zoom > zoom);
+    }
+    fn click(app: &mut App, x: u16, y: u16) -> bool {
+        let a = app.mouse(MouseEventKind::Down(MouseButton::Left), x, y, KeyModifiers::NONE);
+        app.mouse(MouseEventKind::Up(MouseButton::Left), x, y, KeyModifiers::NONE) | a
+    }
+
+    #[test]
+    fn the_menu_opens_and_fit_all_fits() {
+        let mut app = App::new(PathBuf::from("x.pliego"), true);
+        app.size = (150, 50);
+        app.cell = (8.0, 17.0);
+        app.doc = parse("pliego 1\nbox a 0 0 100 50\n").unwrap();
+        app.view = View {
+            x: 9000.0,
+            y: 9000.0,
+            zoom: 1.0,
+        };
+        click(&mut app, 30, 30);
+        assert!(app.ui_state().menu, "el botón ☰ abre el menú");
+        let fit = (0..1200u16)
+            .step_by(4)
+            .flat_map(|y| (0..300u16).step_by(4).map(move |x| (x, y)))
+            .find(|&(x, y)| ui::hit(&app.ui_state(), x as f32, y as f32) == Some(UiAction::Run(Command::Fit)))
+            .expect("«Encajar todo» está en el menú");
+        click(&mut app, fit.0, fit.1);
+        assert!(app.view.x < 100.0, "encajó el tablero");
+        assert!(!app.ui_state().menu, "el menú se cierra al elegir");
+    }
+
+    #[test]
+    fn a_notice_goes_away_by_itself_and_an_error_stays() {
+        let mut app = app();
+        app.notify("copiado como PNG");
+        assert_eq!(app.ui_state().toast.map(|t| t.text), Some("copiado como PNG".into()));
+        let at = app.deadline().expect("hay que despertar para quitarlo");
+        assert!(!app.expire(at - std::time::Duration::from_millis(1)));
+        assert!(app.expire(at));
+        assert!(app.ui_state().toast.is_none());
+        assert!(app.deadline().is_none(), "sin aviso no se despierta: CPU 0 en reposo");
+        app.error = Some("sin guardar: error en la línea 3".into());
+        let toast = app.ui_state().toast.unwrap();
+        assert!(toast.error && toast.text.contains("línea 3"));
+        assert!(app.deadline().is_none());
+    }
+
+    #[test]
+    fn the_unsaved_warning_does_not_vanish_with_an_old_timer() {
+        let path = scratch("warn");
+        std::fs::write(&path, "pliego 1\nbox a 0 0 100 50\n").unwrap();
+        let mut app = App::new(path.clone(), true);
+        app.size = (100, 40);
+        app.reload();
+        app.notify("exportado");
+        press(&mut app, KeyCode::Char('+'));
+        std::fs::write(&path, "pliego 1\nbox roto\n").unwrap();
+        app.editor.selected = vec!["a".into()];
+        app.key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE));
+        press(&mut app, KeyCode::Char('q'));
+        assert!(
+            !app.expire(Instant::now() + std::time::Duration::from_secs(60)),
+            "el aviso de salir no se va solo"
+        );
+        assert!(app.notice.as_deref().unwrap_or("").contains("sin guardar"));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]

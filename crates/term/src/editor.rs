@@ -869,7 +869,7 @@ fn set_look(look: &mut Look, action: UiAction) {
         UiAction::Style(s) => look.style = Some(s),
         UiAction::Font(f) => look.font = f,
         UiAction::Head(h) => look.head = h,
-        UiAction::Tool(_) => {}
+        UiAction::Tool(_) | UiAction::Menu | UiAction::Run(_) => {}
     }
 }
 

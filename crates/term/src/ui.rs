@@ -74,6 +74,48 @@ pub enum UiAction {
     Style(Style),
     Font(Font),
     Head(Head),
+    /// Abre o cierra el menú ☰.
+    Menu,
+    Run(Command),
+}
+
+/// Lo que se hace desde el menú ☰, el menú del clic derecho o la píldora de zoom.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Fit,
+    ExportPng,
+    ExportSvg,
+    ExportExcalidraw,
+    Quit,
+}
+
+impl Command {
+    /// Lo que muestra el menú ☰, en orden.
+    pub const MENU: [Command; 5] = [
+        Command::Fit,
+        Command::ExportPng,
+        Command::ExportSvg,
+        Command::ExportExcalidraw,
+        Command::Quit,
+    ];
+
+    fn label(self) -> &'static str {
+        match self {
+            Command::Fit => "Encajar todo",
+            Command::ExportPng => "Exportar PNG",
+            Command::ExportSvg => "Exportar SVG",
+            Command::ExportExcalidraw => "Exportar .excalidraw",
+            Command::Quit => "Salir",
+        }
+    }
+
+    fn key(self, _mac: bool) -> String {
+        match self {
+            Command::Fit => "F".into(),
+            Command::Quit => "Q".into(),
+            _ => String::new(),
+        }
+    }
 }
 
 /// Aviso en una burbuja arriba al centro.
@@ -110,7 +152,10 @@ pub struct UiState {
     pub panel: Option<Panel>,
     /// Opción bajo el mouse, para resaltarla.
     pub hover: Option<UiAction>,
+    pub menu: bool,
     pub toast: Option<Toast>,
+    /// En macOS los atajos se muestran con ⌘.
+    pub mac: bool,
 }
 
 /// Marcas sobre el tablero, en píxeles de pantalla.
@@ -133,6 +178,39 @@ const HOVER_BG: u32 = 0xf1f1f1;
 const BORDER: u32 = 0xe5e5e5;
 const MUTED: u32 = 0x8a8a8a;
 const DANGER: u32 = 0xc92a2a;
+/// Atajos que el menú ☰ enseña en macOS.
+const SHORTCUTS_MAC: [(&str, &str); 8] = [
+    ("1 – 0", "herramientas"),
+    ("H", "mano"),
+    ("⌘Z", "deshacer"),
+    ("⌘⇧Z", "rehacer"),
+    ("Enter", "escribir texto"),
+    ("Rueda", "mover"),
+    ("⌥ Rueda", "zoom"),
+    ("Clic derecho", "más opciones"),
+];
+/// Los mismos atajos en Linux y Windows.
+const SHORTCUTS_PC: [(&str, &str); 8] = [
+    ("1 – 0", "herramientas"),
+    ("H", "mano"),
+    ("Ctrl+Z", "deshacer"),
+    ("Ctrl+Shift+Z", "rehacer"),
+    ("Enter", "escribir texto"),
+    ("Rueda", "mover"),
+    ("Ctrl+Rueda", "zoom"),
+    ("Clic derecho", "más opciones"),
+];
+
+fn shortcuts(mac: bool) -> &'static [(&'static str, &'static str)] {
+    if mac { &SHORTCUTS_MAC } else { &SHORTCUTS_PC }
+}
+
+/// Tecla y qué hace la fila `k` de los atajos.
+fn shortcut(mac: bool, k: usize) -> (String, &'static str) {
+    let (keys, what) = shortcuts(mac)[k];
+    (keys.to_string(), what)
+}
+
 const PALETTE: [(Palette, u32); 8] = [
     (Palette::Black, 0x1e1e1e),
     (Palette::Grey, 0x868e96),
@@ -147,11 +225,22 @@ const PALETTE: [(Palette, u32); 8] = [
 /// Rectángulo en píxeles: x, y, ancho, alto.
 type R = [f32; 4];
 
+/// Tarjeta flotante: su rectángulo, sus opciones en `Layout::items` y si lleva los atajos.
+struct Card {
+    r: R,
+    items: std::ops::Range<usize>,
+    notes: bool,
+}
+
 /// Posición de la barra, del panel y de cada opción; la comparten `draw`, `hit` y `covers`.
 struct Layout {
     bar: R,
     panel: Option<R>,
+    /// Tarjetas que tapan el tablero: botón ☰, menú, clic derecho y zoom.
+    cards: Vec<Card>,
     items: Vec<(R, UiAction)>,
+    /// Filas de atajos del menú ☰: solo texto.
+    notes: Vec<(R, usize)>,
 }
 
 fn has(r: R, x: f32, y: f32) -> bool {
@@ -170,11 +259,47 @@ fn layout(ui: &UiState) -> Layout {
         let x = bar[0] + pad + i as f32 * (btn + gap);
         items.push(([x, bar[1] + pad, btn, btn], UiAction::Tool(*t)));
     }
+    let mut cards = Vec::new();
+    let mut notes = Vec::new();
+    // Botón ☰ arriba a la izquierda y, si está abierto, su menú debajo.
+    let menu_btn = [12.0 * s, 12.0 * s, btn + 2.0 * pad, btn + 2.0 * pad];
+    cards.push(Card {
+        r: menu_btn,
+        items: items.len()..items.len() + 1,
+        notes: false,
+    });
+    items.push(([menu_btn[0] + pad, menu_btn[1] + pad, btn, btn], UiAction::Menu));
+    if ui.menu {
+        let (mw, rh, nh) = (260.0 * s, 32.0 * s, 24.0 * s);
+        let top = menu_btn[1] + menu_btn[3] + 8.0 * s;
+        let base = 2.0 * pad + rh * Command::MENU.len() as f32 + 12.0 * s;
+        // Los atajos que quepan sobre la barra; en un panel bajo, ninguno.
+        let room = ((bar[1] - 8.0 * s - top - base) / nh).floor().max(0.0) as usize;
+        let shown = shortcuts(ui.mac).len().min(room);
+        let h = base + nh * shown as f32 - if shown == 0 { 12.0 * s } else { 0.0 };
+        cards.push(Card {
+            r: [12.0 * s, top, mw, h],
+            items: items.len()..items.len() + Command::MENU.len(),
+            notes: true,
+        });
+        for (k, c) in Command::MENU.iter().enumerate() {
+            items.push((
+                [12.0 * s + pad, top + pad + rh * k as f32, mw - 2.0 * pad, rh],
+                UiAction::Run(*c),
+            ));
+        }
+        let notes_top = top + pad + rh * Command::MENU.len() as f32 + 12.0 * s;
+        for k in 0..shown {
+            notes.push(([12.0 * s + pad, notes_top + nh * k as f32, mw - 2.0 * pad, nh], k));
+        }
+    }
     let Some(p) = &ui.panel else {
         return Layout {
             bar,
             panel: None,
+            cards,
             items,
+            notes,
         };
     };
     let colors = PALETTE.map(|(c, _)| UiAction::Color(c));
@@ -209,7 +334,9 @@ fn layout(ui: &UiState) -> Layout {
     Layout {
         bar,
         panel: Some(panel),
+        cards,
         items,
+        notes,
     }
 }
 
@@ -221,8 +348,23 @@ pub fn draw(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs) {
     if let Some(p) = l.panel {
         card(pixmap, p, s);
     }
-    for &(r, a) in &l.items {
-        item(pixmap, ui, glyphs, r, a);
+    // Primero la barra y el panel; encima cada tarjeta flotante con lo suyo, la última arriba.
+    let own = |k: usize| l.cards.iter().any(|c| c.items.contains(&k));
+    for (k, &(r, a)) in l.items.iter().enumerate() {
+        if !own(k) {
+            item(pixmap, ui, glyphs, r, a);
+        }
+    }
+    for c in &l.cards {
+        card(pixmap, c.r, s);
+        for &(r, a) in &l.items[c.items.clone()] {
+            item(pixmap, ui, glyphs, r, a);
+        }
+        if c.notes {
+            for &(r, n) in &l.notes {
+                note(pixmap, ui, glyphs, r, n);
+            }
+        }
     }
     if let Some(t) = &ui.toast {
         pill(
@@ -243,6 +385,7 @@ pub fn regions(ui: &UiState, glyphs: &Glyphs) -> Vec<R> {
     let s = ui.scale;
     let mut out = vec![l.bar];
     out.extend(l.panel);
+    out.extend(l.cards.iter().map(|c| c.r));
     if let Some(t) = &ui.toast {
         out.push(pill_rect(glyphs, &t.text, ui.width, 12.0 * s, s));
     }
@@ -276,7 +419,33 @@ fn item(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs, r: R, a: UiActio
         fill(pixmap, ic, color(c, 1.0));
     }
     let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
-    icon(pixmap, a, (cx - 10.0 * s, cy - 10.0 * s), on, s);
+    match a {
+        UiAction::Run(cmd) => {
+            let tone = INK;
+            text_at(
+                glyphs,
+                pixmap,
+                cmd.label(),
+                r[0] + 10.0 * s,
+                cy,
+                13.0 * s,
+                tone,
+                (0.0, 0.5),
+            );
+            let key = cmd.key(ui.mac);
+            text_at(
+                glyphs,
+                pixmap,
+                &key,
+                r[0] + r[2] - 10.0 * s,
+                cy,
+                12.0 * s,
+                MUTED,
+                (1.0, 0.5),
+            );
+        }
+        _ => icon(pixmap, a, (cx - 10.0 * s, cy - 10.0 * s), on, s),
+    }
     // Número de la herramienta en la esquina, como en Excalidraw.
     if let UiAction::Tool(t) = a
         && let Some(k) = t.key()
@@ -295,6 +464,25 @@ fn item(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs, r: R, a: UiActio
         );
     }
 }
+
+/// Una fila de atajos del menú ☰: qué hace a la izquierda, la tecla a la derecha.
+fn note(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs, r: R, k: usize) {
+    let s = ui.scale;
+    let (keys, what) = shortcut(ui.mac, k);
+    let cy = r[1] + r[3] / 2.0;
+    text_at(glyphs, pixmap, what, r[0] + 10.0 * s, cy, 12.0 * s, MUTED, (0.0, 0.5));
+    text_at(
+        glyphs,
+        pixmap,
+        &keys,
+        r[0] + r[2] - 10.0 * s,
+        cy,
+        12.0 * s,
+        INK,
+        (1.0, 0.5),
+    );
+}
+
 /// Burbuja de texto centrada en `cx`, con su borde de arriba en `y`.
 fn pill(pm: &mut Pixmap, glyphs: &mut Glyphs, text: &str, cx: f32, y: f32, s: f32, tone: u32) {
     let r = pill_rect(glyphs, text, cx * 2.0, y, s);
@@ -307,6 +495,9 @@ fn is_active(ui: &UiState, a: UiAction) -> bool {
     if let UiAction::Tool(t) = a {
         return t == ui.tool;
     }
+    if a == UiAction::Menu {
+        return ui.menu;
+    }
     let Some(p) = &ui.panel else { return false };
     match a {
         UiAction::Color(v) => v == p.color,
@@ -316,20 +507,28 @@ fn is_active(ui: &UiState, a: UiAction) -> bool {
         UiAction::Style(v) => v == p.style,
         UiAction::Font(v) => v == p.font,
         UiAction::Head(v) => v == p.head,
-        UiAction::Tool(_) => false,
+        UiAction::Tool(_) | UiAction::Run(_) => false,
+        UiAction::Menu => ui.menu,
     }
 }
 
 /// Qué opción hay en el punto (x, y) de la pantalla, si hay alguna.
 pub fn hit(ui: &UiState, x: f32, y: f32) -> Option<UiAction> {
     let l = layout(ui);
+    // La tarjeta de más arriba tapa lo que hay debajo.
+    if let Some(c) = l.cards.iter().rev().find(|c| has(c.r, x, y)) {
+        return l.items[c.items.clone()]
+            .iter()
+            .find(|(r, _)| has(*r, x, y))
+            .map(|(_, a)| *a);
+    }
     l.items.iter().find(|(r, _)| has(*r, x, y)).map(|(_, a)| *a)
 }
 
 /// Si (x, y) cae sobre la barra o el panel, aunque no sea sobre una opción: ahí no se dibuja.
 pub fn covers(ui: &UiState, x: f32, y: f32) -> bool {
     let l = layout(ui);
-    has(l.bar, x, y) || l.panel.is_some_and(|p| has(p, x, y))
+    has(l.bar, x, y) || l.panel.is_some_and(|p| has(p, x, y)) || l.cards.iter().any(|c| has(c.r, x, y))
 }
 
 /// Dibuja las marcas de selección, las asas, el recuadro de selección y el resaltado.
@@ -606,6 +805,16 @@ fn icon(pm: &mut Pixmap, a: UiAction, o: (f32, f32), on: bool, s: f32) {
             };
             stroke(pm, i, w, ink);
         }
+        UiAction::Menu => {
+            i.m(4.0, 6.0)
+                .l(16.0, 6.0)
+                .m(4.0, 10.0)
+                .l(16.0, 10.0)
+                .m(4.0, 14.0)
+                .l(16.0, 14.0);
+            stroke(pm, i, w, ink);
+        }
+        UiAction::Run(_) => {}
         UiAction::Head(h) => {
             i.m(3.5, 10.0).l(16.5, 10.0);
             if matches!(h, Head::End | Head::Both) {
