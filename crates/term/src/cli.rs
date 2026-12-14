@@ -3,6 +3,7 @@
 
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use pliego_core::excalidraw::{from_excalidraw, to_excalidraw};
 use pliego_core::{Doc, End, Shape, add as add_lines, parse};
@@ -158,6 +159,130 @@ pub fn import(path: &Path, out: Option<PathBuf>) -> Result<(PathBuf, usize), Str
     Ok((out, skipped))
 }
 
+/// Dónde vive pliego: el multiplexor y el panel desde el que se llamó.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Host {
+    Rex(String),
+    Cmux(String),
+    None,
+}
+
+impl Host {
+    pub fn detect() -> Host {
+        let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+        if let Some(block) = var("REX_BLOCK") {
+            Host::Rex(block)
+        } else if let Some(surface) = var("CMUX_SURFACE_ID") {
+            Host::Cmux(surface)
+        } else {
+            Host::None
+        }
+    }
+
+    /// Texto de `--agent`: el panel al que la tecla @ manda los pedidos.
+    pub fn agent(&self) -> Option<String> {
+        match self {
+            Host::Rex(block) => Some(format!("rex:{block}")),
+            Host::Cmux(surface) => Some(format!("cmux:{surface}")),
+            Host::None => None,
+        }
+    }
+
+    /// Comando que abre `viewer` en un panel a la derecha de este, sin quitarle el foco.
+    pub fn split_command(&self, viewer: &[String], cwd: &Path) -> Option<Vec<String>> {
+        let cwd = cwd.to_string_lossy().into_owned();
+        match self {
+            Host::Rex(block) => {
+                let mut cmd: Vec<String> = [
+                    "rex",
+                    "run",
+                    "-b",
+                    block,
+                    "--split=right",
+                    "--focus=false",
+                    "--shell=none",
+                ]
+                .map(String::from)
+                .into();
+                cmd.extend(["-c".into(), cwd, "--".into()]);
+                cmd.extend(viewer.iter().cloned());
+                Some(cmd)
+            }
+            Host::Cmux(surface) => Some(
+                [
+                    "cmux",
+                    "new-split",
+                    "right",
+                    "--surface",
+                    surface,
+                    "--focus",
+                    "false",
+                    "--command",
+                    &shell_line(viewer),
+                ]
+                .map(String::from)
+                .into(),
+            ),
+            Host::None => None,
+        }
+    }
+}
+
+/// Une los argumentos en una línea de shell, cada uno entre comillas simples.
+fn shell_line(args: &[String]) -> String {
+    args.iter()
+        .map(|a| format!("'{}'", a.replace('\'', r"'\''")))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+pub fn run(cmd: &[String]) -> Result<String, String> {
+    let output = Command::new(&cmd[0])
+        .args(&cmd[1..])
+        .output()
+        .map_err(|e| format!("no se pudo ejecutar {}: {e}", cmd[0]))?;
+    if !output.status.success() {
+        return Err(format!(
+            "{} falló: {}",
+            cmd[0],
+            String::from_utf8_lossy(&output.stderr).trim()
+        ));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
+}
+
+/// Si ya hay un pliego mostrando este archivo, para no abrir otro panel igual.
+fn already_open(exe: &str, path: &Path) -> bool {
+    let wanted = format!("{exe} {}", path.display());
+    run(&["ps".into(), "-axo".into(), "command=".into()]).is_ok_and(|list| {
+        list.lines()
+            .any(|l| l == wanted || l.starts_with(&format!("{wanted} ")))
+    })
+}
+
+/// `pliego open <archivo>`: abre el tablero a la derecha del panel actual.
+/// Devuelve `false` si no hay multiplexor y el visor debe correr aquí mismo.
+pub fn open(path: &Path) -> Result<bool, String> {
+    let host = Host::detect();
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe = exe.to_string_lossy().into_owned();
+    if already_open(&exe, path) {
+        println!("ya está abierto: {}", path.display());
+        return Ok(true);
+    }
+    let mut viewer = vec![exe, path.to_string_lossy().into_owned()];
+    if let Some(agent) = host.agent() {
+        viewer.extend(["--agent".into(), agent]);
+    }
+    let cwd = path.parent().unwrap_or(Path::new("."));
+    let Some(cmd) = host.split_command(&viewer, cwd) else {
+        return Ok(false);
+    };
+    run(&cmd)?;
+    println!("abierto a la derecha: {}", path.display());
+    Ok(true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -212,6 +337,19 @@ mod tests {
         let image = Pixmap::load_png(&out).unwrap();
         assert_eq!((image.width(), image.height()), (240, 200));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn hosts_split_to_the_right_and_send_with_enter() {
+        let viewer = vec!["/bin/pliego".to_string(), "/a b/t.pliego".to_string()];
+        let rex = Host::Rex("block:1".into());
+        let cmd = rex.split_command(&viewer, Path::new("/a b")).unwrap();
+        assert_eq!(&cmd[..4], ["rex", "run", "-b", "block:1"]);
+        assert_eq!(&cmd[cmd.len() - 2..], viewer.as_slice());
+        let cmux = Host::Cmux("s1".into());
+        let cmd = cmux.split_command(&viewer, Path::new("/")).unwrap();
+        assert_eq!(cmd.last().unwrap(), "'/bin/pliego' '/a b/t.pliego'");
+        assert!(Host::None.split_command(&viewer, Path::new("/")).is_none());
     }
     #[test]
     fn saving_through_a_symlink_keeps_the_link() {
