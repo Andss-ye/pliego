@@ -83,6 +83,7 @@ pub enum UiAction {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Command {
     Fit,
+    ZoomReset,
     ExportPng,
     ExportSvg,
     ExportExcalidraw,
@@ -102,6 +103,7 @@ impl Command {
     fn label(self) -> &'static str {
         match self {
             Command::Fit => "Encajar todo",
+            Command::ZoomReset => "Zoom 100 %",
             Command::ExportPng => "Exportar PNG",
             Command::ExportSvg => "Exportar SVG",
             Command::ExportExcalidraw => "Exportar .excalidraw",
@@ -109,9 +111,11 @@ impl Command {
         }
     }
 
-    fn key(self, _mac: bool) -> String {
+    fn key(self, mac: bool) -> String {
+        let cmd = if mac { "⌘" } else { "Ctrl+" };
         match self {
             Command::Fit => "F".into(),
+            Command::ZoomReset => format!("{cmd}0"),
             Command::Quit => "Q".into(),
             _ => String::new(),
         }
@@ -154,6 +158,7 @@ pub struct UiState {
     pub hover: Option<UiAction>,
     pub menu: bool,
     pub toast: Option<Toast>,
+    pub zoom: f32,
     /// En macOS los atajos se muestran con ⌘.
     pub mac: bool,
 }
@@ -293,6 +298,19 @@ fn layout(ui: &UiState) -> Layout {
             notes.push(([12.0 * s + pad, notes_top + nh * k as f32, mw - 2.0 * pad, nh], k));
         }
     }
+    // Píldora de zoom abajo a la izquierda: un clic vuelve a 100 %.
+    let zoom = [12.0 * s, bar[1], 72.0 * s, bh];
+    if zoom[0] + zoom[2] + 8.0 * s <= bar[0] {
+        cards.push(Card {
+            r: zoom,
+            items: items.len()..items.len() + 1,
+            notes: false,
+        });
+        items.push((
+            [zoom[0] + pad, zoom[1] + pad, zoom[2] - 2.0 * pad, btn],
+            UiAction::Run(Command::ZoomReset),
+        ));
+    }
     let Some(p) = &ui.panel else {
         return Layout {
             bar,
@@ -420,6 +438,10 @@ fn item(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs, r: R, a: UiActio
     }
     let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
     match a {
+        UiAction::Run(Command::ZoomReset) => {
+            let text = format!("{:.0}%", ui.zoom * 100.0);
+            text_at(glyphs, pixmap, &text, cx, cy, 13.0 * s, INK, (0.5, 0.5));
+        }
         UiAction::Run(cmd) => {
             let tone = INK;
             text_at(
