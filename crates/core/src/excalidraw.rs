@@ -4,6 +4,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
+use crate::format::valid_id;
 use crate::model::*;
 
 type Obj = Map<String, Value>;
@@ -373,4 +374,280 @@ pub fn to_excalidraw(doc: &Doc) -> String {
         "files": {},
     })
     .to_string()
+}
+
+fn num(o: &Obj, key: &str) -> f64 {
+    o.get(key).and_then(Value::as_f64).unwrap_or(0.0)
+}
+
+fn txt<'a>(o: &'a Obj, key: &str) -> &'a str {
+    o.get(key).and_then(Value::as_str).unwrap_or("")
+}
+
+fn color_of(o: &Obj, key: &str) -> Option<Color> {
+    let rgb = u32::from_str_radix(txt(o, key).strip_prefix('#')?.get(..6)?, 16).ok()?;
+    Some(
+        PALETTE_HEX
+            .iter()
+            .find(|(_, v)| *v == rgb)
+            .map_or(Color::Rgb(rgb), |(p, _)| Color::Named(*p)),
+    )
+}
+
+fn points(o: &Obj) -> Vec<(f64, f64)> {
+    let pair = |p: &Value| Some((p.get(0)?.as_f64()?, p.get(1)?.as_f64()?));
+    o.get("points")
+        .and_then(Value::as_array)
+        .map_or_else(Vec::new, |a| a.iter().filter_map(pair).collect())
+}
+
+/// Texto de un elemento `text`: el original, sin los saltos que añade el ajuste de línea.
+fn text_of(o: &Obj) -> String {
+    let original = txt(o, "originalText");
+    (if original.is_empty() { txt(o, "text") } else { original }).to_string()
+}
+
+fn font_of(o: &Obj) -> Font {
+    match o.get("fontFamily").and_then(Value::as_i64) {
+        Some(2 | 6) => Font::Sans,
+        Some(3 | 8) => Font::Mono,
+        _ => Font::Hand,
+    }
+}
+
+fn align_of(o: &Obj) -> Align {
+    let col = match txt(o, "textAlign") {
+        "left" => 0,
+        "right" => 2,
+        _ => 1,
+    };
+    let row = match txt(o, "verticalAlign") {
+        "top" => 0,
+        "bottom" => 2,
+        _ => 1,
+    };
+    Align::ALL[row * 3 + col]
+}
+
+/// Id de pliego a partir de uno de Excalidraw: lo inválido pasa a `_`.
+fn clean_id(id: &str) -> String {
+    let id: String = id
+        .chars()
+        .map(|c| {
+            if c.is_alphanumeric() || matches!(c, '_' | '-' | '.') {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if id.is_empty() { "_".into() } else { id }
+}
+
+/// Un elemento de Excalidraw ya filtrado, con el texto que lo etiqueta si lo tiene.
+fn convert(o: &Obj, label: Option<&Obj>, id: String, targets: &HashMap<&str, &str>) -> Item {
+    let kind = txt(o, "type");
+    let color = color_of(o, "strokeColor").unwrap_or(Color::Named(Palette::Black));
+    let size = if kind == "text" {
+        let font = num(o, "fontSize");
+        let nearest = (0..4).min_by(|a, b| (FONT_SIZES[*a] - font).abs().total_cmp(&(FONT_SIZES[*b] - font).abs()));
+        SIZES[nearest.unwrap_or(1)]
+    } else {
+        match num(o, "strokeWidth") {
+            w if w <= 1.5 => Size::S,
+            w if w <= 3.0 => Size::M,
+            w if w <= 4.0 => Size::L,
+            _ => Size::Xl,
+        }
+    };
+    let mut look = Look {
+        color,
+        dash: match txt(o, "strokeStyle") {
+            "dashed" => Dash::Dashed,
+            "dotted" => Dash::Dotted,
+            _ => Dash::Solid,
+        },
+        size,
+        rough: num(o, "roughness").clamp(0.0, 2.0) as u8,
+        angle: num(o, "angle").to_degrees() as f32,
+        ..Look::default()
+    };
+    if kind != "text"
+        && let Some(bg) = color_of(o, "backgroundColor")
+    {
+        look.fill = match txt(o, "fillStyle") {
+            "solid" => Fill::Solid,
+            "cross-hatch" => Fill::Cross,
+            _ => Fill::Hachure,
+        };
+        look.bg = (bg != color).then_some(bg);
+    }
+
+    let mut text = label.map(text_of).filter(|t| !t.is_empty());
+    if let Some(t) = label {
+        look.font = font_of(t);
+        look.align = align_of(t);
+        look.text = color_of(t, "strokeColor").filter(|c| *c != color);
+    }
+
+    let (x, y) = (num(o, "x"), num(o, "y"));
+    let absolute: Vec<(f64, f64)> = points(o).into_iter().map(|(px, py)| (x + px, y + py)).collect();
+    let shape = match kind {
+        "text" => {
+            look.font = font_of(o);
+            text = Some(text_of(o));
+            Shape::Text {
+                x: x as f32,
+                y: y as f32,
+            }
+        }
+        "arrow" => {
+            let end = |key: &str, at: Option<&(f64, f64)>| {
+                let target = o.get(key).and_then(|b| b.get("elementId")).and_then(Value::as_str);
+                let (px, py) = at.copied().unwrap_or((x, y));
+                target
+                    .and_then(|t| targets.get(t))
+                    .map_or(End::Point(px as f32, py as f32), |t| End::Item((*t).to_string()))
+            };
+            let heads = |key: &str| o.get(key).is_some_and(|v| !v.is_null());
+            look.head = match (heads("startArrowhead"), heads("endArrowhead")) {
+                (false, false) => Head::None,
+                (true, false) => Head::Start,
+                (false, true) => Head::End,
+                (true, true) => Head::Both,
+            };
+            Shape::Arrow {
+                from: end("startBinding", absolute.first()),
+                to: end("endBinding", absolute.last()),
+            }
+        }
+        "line" | "freedraw" => Shape::Path {
+            kind: if kind == "line" { PathKind::Line } else { PathKind::Ink },
+            points: absolute.iter().map(|p| (p.0 as f32, p.1 as f32)).collect(),
+        },
+        _ => {
+            let kind = match kind {
+                "ellipse" => RectKind::Ellipse,
+                "diamond" => RectKind::Diamond,
+                "frame" => {
+                    text = Some(txt(o, "name").to_string()).filter(|n| !n.is_empty());
+                    RectKind::Frame
+                }
+                _ => RectKind::Box,
+            };
+            Shape::Rect {
+                kind,
+                x: x as f32,
+                y: y as f32,
+                w: num(o, "width").abs() as f32,
+                h: num(o, "height").abs() as f32,
+            }
+        }
+    };
+    Item {
+        id,
+        shape,
+        label: text,
+        look,
+    }
+}
+
+/// Lee un archivo `.excalidraw`. Devuelve el tablero y cuántos elementos se saltaron:
+/// borrados, imágenes, embebidos y lo que no tiene equivalente.
+pub fn from_excalidraw(json: &str) -> Result<(Doc, usize), String> {
+    let root: Value = serde_json::from_str(json)
+        .map_err(|e| format!("JSON inválido (línea {}, columna {})", e.line(), e.column()))?;
+    if let Some(kind) = root.get("type").and_then(Value::as_str)
+        && kind != "excalidraw"
+    {
+        return Err(format!("no es un archivo de Excalidraw: el tipo es «{kind}»"));
+    }
+    let all = root
+        .get("elements")
+        .and_then(Value::as_array)
+        .ok_or("no es un archivo de Excalidraw: falta la lista «elements»")?;
+
+    let mut skipped = 0;
+    let mut kept: Vec<&Obj> = Vec::new();
+    for value in all {
+        let supported = value.as_object().filter(|o| {
+            let kind = txt(o, "type");
+            let deleted = o.get("isDeleted").and_then(Value::as_bool) == Some(true);
+            let known = matches!(
+                kind,
+                "rectangle" | "ellipse" | "diamond" | "frame" | "arrow" | "line" | "freedraw" | "text"
+            );
+            let short = matches!(kind, "arrow" | "line" | "freedraw") && points(o).len() < 2;
+            known && !deleted && !short
+        });
+        match supported {
+            Some(o) => kept.push(o),
+            None => skipped += 1,
+        }
+    }
+
+    // Ids originales; un elemento sin id recibe uno por su posición.
+    let origin: Vec<String> = kept
+        .iter()
+        .enumerate()
+        .map(|(i, o)| {
+            Some(txt(o, "id"))
+                .filter(|s| !s.is_empty())
+                .map_or(format!("e{i}"), str::to_string)
+        })
+        .collect();
+    // Cada contenedor toma el primer texto que lo nombra; el resto queda suelto.
+    let containers: HashSet<&str> = kept
+        .iter()
+        .zip(&origin)
+        .filter(|(o, _)| matches!(txt(o, "type"), "rectangle" | "ellipse" | "diamond" | "arrow"))
+        .map(|(_, id)| id.as_str())
+        .collect();
+    let mut label_of: HashMap<&str, usize> = HashMap::new();
+    for (i, o) in kept.iter().enumerate() {
+        if txt(o, "type") == "text"
+            && let Some(container) = o.get("containerId").and_then(Value::as_str)
+            && containers.contains(container)
+        {
+            label_of.entry(container).or_insert(i);
+        }
+    }
+    let consumed: HashSet<usize> = label_of.values().copied().collect();
+    let indices: Vec<usize> = (0..kept.len()).filter(|i| !consumed.contains(i)).collect();
+
+    // Los ids válidos se conservan; los demás se limpian sin chocar con ninguno.
+    let mut used: HashSet<String> = HashSet::new();
+    let mut finals: HashMap<usize, String> = HashMap::new();
+    for &i in &indices {
+        if valid_id(&origin[i]) && used.insert(origin[i].clone()) {
+            finals.insert(i, origin[i].clone());
+        }
+    }
+    for &i in &indices {
+        finals.entry(i).or_insert_with(|| {
+            let mut id = clean_id(&origin[i]);
+            while !used.insert(id.clone()) {
+                id.push('_');
+            }
+            id
+        });
+    }
+
+    // Una flecha solo se une a figuras y textos que llegan como elemento.
+    let mut targets: HashMap<&str, &str> = HashMap::new();
+    for &i in &indices {
+        if !matches!(txt(kept[i], "type"), "arrow" | "line" | "freedraw") {
+            targets.entry(origin[i].as_str()).or_insert(finals[&i].as_str());
+        }
+    }
+
+    let items = indices
+        .iter()
+        .map(|&i| {
+            let label = label_of.get(origin[i].as_str()).map(|&t| kept[t]);
+            convert(kept[i], label, finals[&i].clone(), &targets)
+        })
+        .collect();
+    let style = Style::default();
+    Ok((Doc { style, items }, skipped))
 }

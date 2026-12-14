@@ -1,5 +1,5 @@
-use pliego_core::excalidraw::to_excalidraw;
-use pliego_core::parse;
+use pliego_core::excalidraw::{from_excalidraw, to_excalidraw};
+use pliego_core::{Align, Color, End, Fill, Palette, RectKind, Shape, parse, write};
 
 const BOARD: &str = "pliego 1
 box api \"API\" 0 0 160 80 color=blue fill=hachure size=l align=top-left text=red
@@ -14,6 +14,14 @@ ink i1 10,10 12,14 20,18 color=grey
 text t1 \"Notas\\nrápidas\" 0 140 size=xl font=sans color=red
 box vacia 500 0 40 40
 ";
+
+#[test]
+fn round_trip_keeps_the_board() {
+    let doc = parse(BOARD).unwrap();
+    let (back, skipped) = from_excalidraw(&to_excalidraw(&doc)).unwrap();
+    assert_eq!(skipped, 0);
+    assert_eq!(write(&back).unwrap(), write(&doc).unwrap());
+}
 
 #[test]
 fn export_has_the_fields_excalidraw_requires() {
@@ -81,10 +89,92 @@ fn export_has_the_fields_excalidraw_requires() {
 }
 
 #[test]
+fn imports_a_hand_written_excalidraw_file() {
+    let (doc, skipped) = from_excalidraw(include_str!("../../../examples/login.excalidraw")).unwrap();
+    assert_eq!(skipped, 2);
+    assert_eq!(doc.items.len(), 3);
+
+    let form = &doc.items[0];
+    assert_eq!(form.id, "Xk3pZq9aBw1");
+    assert_eq!(form.label.as_deref(), Some("Formulario\nde login"));
+    assert_eq!(form.look.color, Color::Named(Palette::Blue));
+    assert_eq!(form.look.fill, Fill::Solid);
+    assert_eq!(form.look.align, Align::CENTER);
+    assert!(matches!(form.shape, Shape::Rect { kind: RectKind::Box, w, h, .. } if w == 180.0 && h == 80.0));
+
+    assert!(matches!(
+        doc.items[1].shape,
+        Shape::Rect {
+            kind: RectKind::Ellipse,
+            ..
+        }
+    ));
+    match &doc.items[2].shape {
+        Shape::Arrow { from, to } => {
+            assert_eq!(*from, End::Item("Xk3pZq9aBw1".into()));
+            assert_eq!(*to, End::Item("Hq7rVnE2cP4".into()));
+        }
+        other => panic!("se esperaba una flecha y llegó {other:?}"),
+    }
+}
+
+#[test]
+fn invalid_ids_are_cleaned_without_collisions() {
+    let json = r##"{"type":"excalidraw","elements":[
+        {"id":"a b","type":"rectangle","x":0,"y":0,"width":10,"height":10},
+        {"id":"a_b","type":"rectangle","x":0,"y":0,"width":10,"height":10},
+        {"id":"a/b","type":"rectangle","x":0,"y":0,"width":10,"height":10},
+        {"id":"ar","type":"arrow","x":0,"y":0,"width":5,"height":0,"points":[[0,0],[5,0]],
+         "startBinding":{"elementId":"a b"},"endArrowhead":"arrow"}
+    ]}"##;
+    let (doc, skipped) = from_excalidraw(json).unwrap();
+    assert_eq!(skipped, 0);
+    let ids: Vec<&str> = doc.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, ["a_b_", "a_b", "a_b__", "ar"]);
+    assert!(matches!(&doc.items[3].shape, Shape::Arrow { from: End::Item(id), .. } if id == "a_b_"));
+    assert!(parse(&write(&doc).unwrap()).is_ok());
+}
+
+#[test]
+fn invalid_json_is_an_error_in_spanish() {
+    for bad in [
+        "no es json",
+        "[]",
+        r#"{"type":"excalidraw"}"#,
+        r#"{"type":"otro","elements":[]}"#,
+    ] {
+        let err = from_excalidraw(bad).unwrap_err();
+        assert!(
+            err.contains("JSON") || err.contains("Excalidraw") || err.contains("elements"),
+            "{err}"
+        );
+    }
+    assert!(from_excalidraw("{").unwrap_err().starts_with("JSON inválido"));
+}
+
+#[test]
 fn solid_without_bg_exports_the_light_tone() {
     let doc = parse("pliego 1\nbox api \"API\" 0 0 160 80 color=blue fill=solid\n").unwrap();
     let file: serde_json::Value = serde_json::from_str(&to_excalidraw(&doc)).unwrap();
     let bg = file["elements"][0]["backgroundColor"].as_str().unwrap();
     assert_ne!(bg, "#1971c2");
     assert_eq!(bg, "#98bfe4");
+}
+
+#[test]
+fn text_inside_a_line_or_frame_stays_loose() {
+    let json = r##"{"type":"excalidraw","elements":[
+        {"id":"L1","type":"line","x":0,"y":0,"width":10,"height":0,"points":[[0,0],[10,0]]},
+        {"id":"F1","type":"frame","x":0,"y":50,"width":50,"height":50,"name":"Marco"},
+        {"id":"T1","type":"text","x":3,"y":4,"text":"hola","containerId":"L1"},
+        {"id":"T2","type":"text","x":5,"y":60,"text":"adios","containerId":"F1"}
+    ]}"##;
+    let (doc, skipped) = from_excalidraw(json).unwrap();
+    assert_eq!(skipped, 0);
+    assert_eq!(doc.items.len(), 4);
+    assert_eq!(doc.items[0].label, None);
+    assert_eq!(doc.items[1].label.as_deref(), Some("Marco"));
+    assert!(matches!(doc.items[2].shape, Shape::Text { x, y } if x == 3.0 && y == 4.0));
+    assert_eq!(doc.items[2].label.as_deref(), Some("hola"));
+    assert!(write(&doc).is_ok());
 }
