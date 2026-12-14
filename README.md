@@ -59,5 +59,6 @@ pliego is licensed under the [GNU Affero General Public License v3.0 or later](L
 
 - **Commercial license:** to build pliego into a product without the AGPL obligations, open an issue or contact [@Andss-ye](https://github.com/Andss-ye).
 - **Contributing:** welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Contributors sign the [CLA](CLA.md) once.
+- **Name and logo:** not covered by the AGPL; see [TRADEMARKS.md](TRADEMARKS.md).
 - **Earlier versions:** 0.1.0 and earlier were released under the MIT license.
 - **Fonts:** Kalam and Inter in `crates/render/fonts` are under the SIL Open Font License; see the license files next to them.
