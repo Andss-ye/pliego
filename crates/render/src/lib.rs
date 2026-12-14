@@ -1,0 +1,151 @@
+//! Dibujo del tablero a píxeles, con trazo de boceto (Excalidraw), tinta (tldraw) o limpio.
+//!
+//! La geometría de cada elemento se calcula una vez en coordenadas del mundo y se guarda;
+//! desplazar o hacer zoom solo vuelve a pintar esos trazos con otra transformación.
+
+mod shapes;
+
+use std::collections::HashMap;
+
+use pliego_core::{Color, Doc, Item, Palette, Size};
+use tiny_skia::{Paint, Path, Pixmap, Stroke, StrokeDash, Transform};
+
+pub use shapes::{bounds, ends};
+
+/// Qué parte del mundo se ve: su esquina superior izquierda y los píxeles por unidad.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct View {
+    pub x: f32,
+    pub y: f32,
+    pub zoom: f32,
+}
+
+pub const PAPER: u32 = 0xfbfaf7;
+
+/// Una operación de pintura en coordenadas del mundo.
+enum Op {
+    Stroke(Path, f32, u32, Option<Vec<f32>>),
+}
+
+struct Cached {
+    key: u64,
+    ops: Vec<Op>,
+}
+
+/// Huella de cómo se ve `item`: cambia si cambia él, la posición de sus extremos o el estilo
+/// del tablero. Se calcula sin armar texto, para hacerlo en cada cuadro.
+pub fn fingerprint(doc: &Doc, item: &Item) -> u64 {
+    use std::fmt::Write as _;
+    use std::hash::Hasher as _;
+    struct Feed(std::collections::hash_map::DefaultHasher);
+    impl std::fmt::Write for Feed {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0.write(s.as_bytes());
+            Ok(())
+        }
+    }
+    let mut feed = Feed(Default::default());
+    let _ = write!(feed, "{item:?}{:?}{:?}", shapes::ends(doc, item), doc.style);
+    feed.0.finish()
+}
+
+#[derive(Default)]
+pub struct Renderer {
+    cache: HashMap<String, Cached>,
+}
+
+impl Renderer {
+    /// Pinta el tablero entero en `pixmap` y devuelve cuántos elementos quedaron a la vista.
+    pub fn render(&mut self, doc: &Doc, pixmap: &mut Pixmap, view: View) -> usize {
+        pixmap.fill(rgb(PAPER, 255));
+        let ts = Transform::from_row(view.zoom, 0.0, 0.0, view.zoom, -view.x * view.zoom, -view.y * view.zoom);
+        let (w, h) = (pixmap.width() as f32 / view.zoom, pixmap.height() as f32 / view.zoom);
+        let screen = (view.x, view.y, view.x + w, view.y + h);
+        let mut live = std::collections::HashSet::new();
+        let mut shown = 0;
+        for item in &doc.items {
+            live.insert(item.id.as_str());
+            let Some(bounds) = shapes::bounds(doc, item) else {
+                continue;
+            };
+            if bounds.2 < screen.0 || bounds.0 > screen.2 || bounds.3 < screen.1 || bounds.1 > screen.3 {
+                continue;
+            }
+            shown += 1;
+            let key = fingerprint(doc, item);
+            let fresh = self.cache.get(&item.id).is_none_or(|c| c.key != key);
+            if fresh {
+                let ops = shapes::build(doc, item);
+                self.cache.insert(item.id.clone(), Cached { key, ops });
+            }
+            for op in &self.cache[&item.id].ops {
+                paint(pixmap, op, ts);
+            }
+        }
+        self.cache.retain(|id, _| live.contains(id.as_str()));
+        shown
+    }
+}
+
+fn paint(pixmap: &mut Pixmap, op: &Op, ts: Transform) {
+    let mut paint = Paint {
+        anti_alias: true,
+        ..Paint::default()
+    };
+    match op {
+        Op::Stroke(path, width, color, dash) => {
+            paint.set_color(rgb(*color, 255));
+            let stroke = Stroke {
+                width: *width,
+                line_cap: tiny_skia::LineCap::Round,
+                line_join: tiny_skia::LineJoin::Round,
+                dash: dash.clone().and_then(|d| StrokeDash::new(d, 0.0)),
+                ..Stroke::default()
+            };
+            pixmap.stroke_path(path, &paint, &stroke, ts, None);
+        }
+    }
+}
+
+fn rgb(color: u32, alpha: u8) -> tiny_skia::Color {
+    tiny_skia::Color::from_rgba8((color >> 16) as u8, (color >> 8) as u8, color as u8, alpha)
+}
+
+/// Color de trazo en 0xrrggbb.
+pub fn color(color: Color) -> u32 {
+    match color {
+        Color::Rgb(rgb) => rgb,
+        Color::Named(p) => palette(p),
+    }
+}
+
+fn palette(p: Palette) -> u32 {
+    match p {
+        Palette::Black => 0x1e1e1e,
+        Palette::Grey => 0x868e96,
+        Palette::Red => 0xe03131,
+        Palette::Orange => 0xf08c00,
+        Palette::Yellow => 0xe8b10b,
+        Palette::Green => 0x2f9e44,
+        Palette::Blue => 0x1971c2,
+        Palette::Violet => 0x6741d9,
+    }
+}
+
+pub fn stroke_width(size: Size) -> f32 {
+    match size {
+        Size::S => 1.5,
+        Size::M => 2.5,
+        Size::L => 4.0,
+        Size::Xl => 6.0,
+    }
+}
+
+pub fn font_size(size: Size) -> f32 {
+    match size {
+        Size::S => 16.0,
+        Size::M => 20.0,
+        Size::L => 28.0,
+        Size::Xl => 40.0,
+    }
+}
