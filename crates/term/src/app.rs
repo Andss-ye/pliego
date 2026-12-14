@@ -267,6 +267,7 @@ impl App {
                 }),
                 _ => None,
             },
+            zoom: self.view.zoom,
             mac: self.editor.mac,
         }
     }
@@ -455,6 +456,10 @@ impl App {
         }
         match cmd {
             Command::Fit => self.fit(),
+            Command::ZoomReset => {
+                let (w, h) = self.pixels();
+                self.zoom_at(1.0 / self.view.zoom, w as f32 / 2.0, h as f32 / 2.0);
+            }
             Command::ExportPng | Command::ExportSvg | Command::ExportExcalidraw => {
                 let ext = match cmd {
                     Command::ExportPng => "png",
