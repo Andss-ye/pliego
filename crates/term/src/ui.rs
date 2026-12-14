@@ -1052,9 +1052,76 @@ fn tool_path(i: &mut Ic, t: Tool) {
         }
     }
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn state(panel: bool) -> UiState {
+        let p = Panel {
+            color: Palette::Blue,
+            fill: Fill::Semi,
+            dash: Dash::Dashed,
+            size: Size::M,
+            style: Style::Draw,
+            font: Font::Sans,
+            head: Head::End,
+            arrows: false,
+            text: true,
+            label: Some((None, Align::CENTER)),
+        };
+        UiState {
+            width: 1200.0,
+            height: 800.0,
+            scale: 2.0,
+            tool: Tool::Box,
+            panel: panel.then_some(p),
+            hover: Some(UiAction::Tool(Tool::Pen)),
+            menu: false,
+            context: None,
+            toast: None,
+            prompt: None,
+            zoom: 1.0,
+            mac: true,
+        }
+    }
+
+    #[test]
+    fn cada_herramienta_tiene_su_boton() {
+        let ui = state(false);
+        let l = layout(&ui);
+        for t in Tool::ALL {
+            let (r, _) = l
+                .items
+                .iter()
+                .find(|(_, a)| *a == UiAction::Tool(t))
+                .expect("falta el botón");
+            assert_eq!(hit(&ui, r[0] + r[2] / 2.0, r[1] + r[3] / 2.0), Some(UiAction::Tool(t)));
+        }
+    }
+
+    #[test]
+    fn el_panel_tiene_todas_las_opciones_y_el_tablero_queda_libre() {
+        let ui = state(true);
+        let l = layout(&ui);
+        for (r, a) in &l.items {
+            assert_eq!(hit(&ui, r[0] + r[2] / 2.0, r[1] + r[3] / 2.0), Some(*a));
+            assert!(covers(&ui, r[0] + r[2] / 2.0, r[1] + r[3] / 2.0));
+        }
+        let n = |f: fn(&UiAction) -> bool| l.items.iter().filter(|(_, a)| f(a)).count();
+        assert_eq!(n(|a| matches!(a, UiAction::Color(_))), 8);
+        assert_eq!(n(|a| matches!(a, UiAction::Fill(_))), 4);
+        assert_eq!(n(|a| matches!(a, UiAction::Dash(_))), 3);
+        assert_eq!(n(|a| matches!(a, UiAction::Size(_))), 4);
+        assert_eq!(n(|a| matches!(a, UiAction::Style(_))), 3);
+        assert_eq!(n(|a| matches!(a, UiAction::Font(_))), 3);
+        assert_eq!(n(|a| matches!(a, UiAction::Head(_))), 0, "las puntas solo con flechas");
+        assert_eq!(n(|a| matches!(a, UiAction::TextColor(_))), 9);
+        assert_eq!(n(|a| matches!(a, UiAction::Align(_))), 9);
+        assert_eq!((hit(&ui, 600.0, 400.0), covers(&ui, 600.0, 400.0)), (None, false));
+        assert_eq!(hit(&ui, 40.0, 40.0), Some(UiAction::Menu));
+        assert!(!covers(&state(false), 1100.0, 100.0));
+    }
 
     #[test]
     fn dibujar_no_falla_en_pixmaps_grandes_ni_diminutos() {
@@ -1066,7 +1133,125 @@ mod tests {
         };
         for (w, h) in [(1200, 800), (10, 10)] {
             let mut pm = Pixmap::new(w, h).unwrap();
+            let mut ui = state(true);
+            (ui.width, ui.height) = (w as f32, h as f32);
+            draw(&mut pm, &ui, &mut Glyphs::ui());
             draw_overlay(&mut pm, &overlay, 2.0);
         }
+    }
+
+    /// Con PLIEGO_UI_PNG=<ruta> deja la interfaz sobre el papel en un PNG para revisarla a ojo.
+    #[test]
+    fn exporta_png_si_se_pide() {
+        let Ok(path) = std::env::var("PLIEGO_UI_PNG") else {
+            return;
+        };
+        let mut pm = Pixmap::new(1200, 800).unwrap();
+        pm.fill(color(0xfbfaf7, 1.0));
+        let mut ui = state(true);
+        ui.menu = true;
+        ui.context = Some(Context {
+            x: 600.0,
+            y: 420.0,
+            items: vec![
+                Command::MoveLabel,
+                Command::CopyPng,
+                Command::CopySvg,
+                Command::Duplicate,
+                Command::Delete,
+            ],
+        });
+        ui.toast = Some(Toast {
+            text: "copiado como PNG".into(),
+            error: false,
+        });
+        ui.prompt = Some("conecta esto con una cola".into());
+        draw(&mut pm, &ui, &mut Glyphs::ui());
+        let overlay = Overlay {
+            selected: vec![(200.0, 200.0, 420.0, 330.0)],
+            handles: vec![(196.0, 196.0), (424.0, 196.0), (196.0, 334.0), (424.0, 334.0)],
+            marquee: Some((520.0, 220.0, 700.0, 360.0)),
+            hover: Some((760.0, 220.0, 900.0, 320.0)),
+        };
+        draw_overlay(&mut pm, &overlay, 2.0);
+        pm.save_png(path).unwrap();
+    }
+
+    #[test]
+    fn el_menu_y_el_clic_derecho_tienen_sus_opciones() {
+        let mut ui = state(false);
+        let menu_items = |ui: &UiState| {
+            layout(ui)
+                .items
+                .iter()
+                .filter(|(_, a)| matches!(a, UiAction::Run(c) if *c != Command::ZoomReset))
+                .count()
+        };
+        assert_eq!(menu_items(&ui), 0, "cerrado no tapa nada");
+        ui.menu = true;
+        assert_eq!(menu_items(&ui), Command::MENU.len());
+        let l = layout(&ui);
+        let (r, _) = l.items.iter().find(|(_, a)| *a == UiAction::Run(Command::Fit)).unwrap();
+        assert_eq!(hit(&ui, r[0] + 5.0, r[1] + 5.0), Some(UiAction::Run(Command::Fit)));
+        ui.menu = false;
+        ui.context = Some(Context {
+            x: 1190.0,
+            y: 790.0,
+            items: vec![Command::CopyPng, Command::Delete],
+        });
+        let l = layout(&ui);
+        let (r, _) = l
+            .items
+            .iter()
+            .find(|(_, a)| *a == UiAction::Run(Command::Delete))
+            .unwrap();
+        assert!(
+            r[0] + r[2] <= 1200.0 && r[1] + r[3] <= 800.0,
+            "el menú no se sale de la pantalla"
+        );
+    }
+
+    #[test]
+    fn every_text_of_the_interface_exists_in_its_font() {
+        let glyphs = Glyphs::ui();
+        for mac in [true, false] {
+            let mut texts: Vec<String> = vec![prompt_line("hola")];
+            for cmd in Command::MENU.iter().chain(&[
+                Command::ZoomReset,
+                Command::MoveLabel,
+                Command::CopyPng,
+                Command::CopySvg,
+                Command::Duplicate,
+                Command::Delete,
+            ]) {
+                texts.push(cmd.label().into());
+                texts.push(cmd.key(mac));
+            }
+            for (k, _) in shortcuts(mac).iter().enumerate() {
+                let (keys, what) = shortcut(mac, k);
+                texts.push(keys);
+                texts.push(what.into());
+            }
+            for t in texts {
+                for c in t.chars() {
+                    assert!(glyphs.has(c), "falta «{c}» en Inter ({t})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_keys_shown_depend_on_the_system() {
+        assert_eq!(Command::Duplicate.key(true), "⌘D");
+        assert_eq!(Command::Duplicate.key(false), "Ctrl+D");
+        let all = |mac| {
+            (0..shortcuts(mac).len())
+                .map(|k| shortcut(mac, k).0)
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        assert!(all(true).contains("⌘Z") && all(true).contains("⌥"));
+        assert!(!all(false).contains('⌘') && !all(false).contains('⌥') && all(false).contains("Ctrl+Z"));
+        assert!(prompt_line("hola").ends_with("hola|"));
     }
 }
