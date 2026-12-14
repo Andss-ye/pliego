@@ -2,6 +2,7 @@
 //! panel de estilo arriba a la derecha, menú ☰, menú del clic derecho, zoom, avisos
 //! y marcas de selección.
 
+use pliego_render::Glyphs;
 use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -16,7 +17,60 @@ pub enum Tool {
     Pen,
     Text,
     Note,
+    Frame,
     Eraser,
+}
+
+impl Tool {
+    /// En el orden de la barra.
+    pub const ALL: [Tool; 12] = [
+        Tool::Hand,
+        Tool::Select,
+        Tool::Box,
+        Tool::Diamond,
+        Tool::Ellipse,
+        Tool::Arrow,
+        Tool::Line,
+        Tool::Pen,
+        Tool::Text,
+        Tool::Note,
+        Tool::Frame,
+        Tool::Eraser,
+    ];
+
+    /// Tecla de la herramienta, como en Excalidraw; el marco no tiene.
+    pub fn key(self) -> Option<char> {
+        Some(match self {
+            Tool::Hand => 'H',
+            Tool::Select => '1',
+            Tool::Box => '2',
+            Tool::Diamond => '3',
+            Tool::Ellipse => '4',
+            Tool::Arrow => '5',
+            Tool::Line => '6',
+            Tool::Pen => '7',
+            Tool::Text => '8',
+            Tool::Note => '9',
+            Tool::Eraser => '0',
+            Tool::Frame => return None,
+        })
+    }
+}
+
+/// Lo que se elige en la barra o en el panel.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum UiAction {
+    Tool(Tool),
+}
+
+/// Estado que la interfaz necesita para dibujarse; todo en píxeles de pantalla.
+#[derive(Debug, Clone, PartialEq)]
+pub struct UiState {
+    pub width: f32,
+    pub height: f32,
+    /// Píxeles de pantalla por punto: 2 en pantallas Retina.
+    pub scale: f32,
+    pub tool: Tool,
 }
 
 /// Marcas sobre el tablero, en píxeles de pantalla.
@@ -32,7 +86,92 @@ pub struct Overlay {
     pub hover: Option<(f32, f32, f32, f32)>,
 }
 
+const INK: u32 = 0x1e1e1e;
 const ACCENT: u32 = 0x4f46e5;
+const ACCENT_BG: u32 = 0xe0e7ff;
+const BORDER: u32 = 0xe5e5e5;
+const MUTED: u32 = 0x8a8a8a;
+
+/// Rectángulo en píxeles: x, y, ancho, alto.
+type R = [f32; 4];
+
+/// Posición de la barra, del panel y de cada opción; la comparten `draw`, `hit` y `covers`.
+struct Layout {
+    bar: R,
+    items: Vec<(R, UiAction)>,
+}
+
+/// Calcula dónde cae cada botón de la barra y del panel para el tamaño de pantalla dado.
+fn layout(ui: &UiState) -> Layout {
+    let s = ui.scale;
+    let (btn, gap, pad) = (36.0 * s, 4.0 * s, 6.0 * s);
+    let n = Tool::ALL.len() as f32;
+    let (bw, bh) = (n * btn + (n - 1.0) * gap + 2.0 * pad, btn + 2.0 * pad);
+    let bar = [(ui.width - bw) / 2.0, ui.height - 12.0 * s - bh, bw, bh];
+    let mut items = Vec::with_capacity(48);
+    for (i, t) in Tool::ALL.iter().enumerate() {
+        let x = bar[0] + pad + i as f32 * (btn + gap);
+        items.push(([x, bar[1] + pad, btn, btn], UiAction::Tool(*t)));
+    }
+    Layout { bar, items }
+}
+
+/// Dibuja la barra, el panel, los menús, el zoom y los avisos.
+pub fn draw(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs) {
+    let l = layout(ui);
+    let s = ui.scale;
+    card(pixmap, l.bar, s);
+    for &(r, a) in &l.items {
+        item(pixmap, ui, glyphs, r, a);
+    }
+}
+
+/// Rectángulos que ocupa la interfaz en pantalla, con su sombra; pueden encimarse.
+pub fn regions(ui: &UiState, _glyphs: &Glyphs) -> Vec<R> {
+    let l = layout(ui);
+    let s = ui.scale;
+    let out = vec![l.bar];
+    let e = 6.0 * s;
+    out.into_iter()
+        .map(|r| [r[0] - e, r[1] - e, r[2] + 2.0 * e, r[3] + 2.0 * e])
+        .collect()
+}
+
+/// Dibuja una opción: fondo si está activa o bajo el mouse, y su icono o su texto.
+fn item(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs, r: R, a: UiAction) {
+    let s = ui.scale;
+    let on = is_active(ui, a);
+    let bg = on.then_some(ACCENT_BG);
+    if let Some(c) = bg {
+        let mut ic = Ic::new(0.0, 0.0, 1.0);
+        ic.rr(r[0], r[1], r[2], r[3], 8.0 * s);
+        fill(pixmap, ic, color(c, 1.0));
+    }
+    let (cx, cy) = (r[0] + r[2] / 2.0, r[1] + r[3] / 2.0);
+    icon(pixmap, a, (cx - 10.0 * s, cy - 10.0 * s), on, s);
+    // Número de la herramienta en la esquina, como en Excalidraw.
+    let UiAction::Tool(t) = a;
+    if let Some(k) = t.key() {
+        let mut buf = [0u8; 4];
+        let k = k.encode_utf8(&mut buf);
+        text_at(
+            glyphs,
+            pixmap,
+            k,
+            r[0] + r[2] - 3.0 * s,
+            r[1] + r[3] - 2.0 * s,
+            9.0 * s,
+            MUTED,
+            (1.0, 1.0),
+        );
+    }
+}
+
+/// Si la opción es la que está activa: la herramienta actual o el valor del panel.
+fn is_active(ui: &UiState, a: UiAction) -> bool {
+    let UiAction::Tool(t) = a;
+    t == ui.tool
+}
 
 /// Dibuja las marcas de selección, las asas, el recuadro de selección y el resaltado.
 pub fn draw_overlay(pixmap: &mut Pixmap, overlay: &Overlay, scale: f32) {
@@ -81,9 +220,22 @@ thread_local! {
     static ORIGIN: std::cell::Cell<(f32, f32)> = const { std::cell::Cell::new((0.0, 0.0)) };
 }
 
+/// Dibuja la interfaz en `pm`, que es el pedazo de pantalla con su esquina en `origin`.
+pub fn draw_part(pm: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs, origin: (f32, f32)) {
+    ORIGIN.set(origin);
+    draw(pm, ui, glyphs);
+    ORIGIN.set((0.0, 0.0));
+}
+
 fn shift() -> Transform {
     let (x, y) = ORIGIN.get();
     Transform::from_translate(-x, -y)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn text_at(glyphs: &mut Glyphs, pm: &mut Pixmap, text: &str, x: f32, y: f32, size: f32, color: u32, at: (f32, f32)) {
+    let (ox, oy) = ORIGIN.get();
+    glyphs.draw_at(pm, text, x - ox, y - oy, size, color, at);
 }
 
 fn fill(pm: &mut Pixmap, ic: Ic, c: Color) {
@@ -102,6 +254,21 @@ fn stroke(pm: &mut Pixmap, ic: Ic, width: f32, c: Color) {
     if let Some(path) = ic.finish() {
         pm.stroke_path(&path, &paint(c), &st, shift(), None);
     }
+}
+
+/// Tarjeta flotante: sombra suave, fondo blanco y borde fino.
+fn card(pm: &mut Pixmap, r: R, s: f32) {
+    let rr = |e: f32, dy: f32| {
+        let mut ic = Ic::new(0.0, 0.0, 1.0);
+        ic.rr(r[0] - e, r[1] - e + dy, r[2] + 2.0 * e, r[3] + 2.0 * e, 12.0 * s + e);
+        ic
+    };
+    for i in (1..=4).rev() {
+        let e = i as f32 * s;
+        fill(pm, rr(e, 2.0 * s), color(0x000000, 0.03));
+    }
+    fill(pm, rr(0.0, 0.0), color(0xffffff, 1.0));
+    stroke(pm, rr(0.0, 0.0), s, color(BORDER, 1.0));
 }
 
 /// Constructor de trazados en una cuadrícula de 20 × 20 puntos con origen (ox, oy) y escala k.
@@ -135,6 +302,13 @@ impl Ic {
         self.pb.line_to(x, y);
         self
     }
+    fn c(&mut self, a: f32, b: f32, c: f32, d: f32, x: f32, y: f32) -> &mut Self {
+        let (a, b) = self.p(a, b);
+        let (c, d) = self.p(c, d);
+        let (x, y) = self.p(x, y);
+        self.pb.cubic_to(a, b, c, d, x, y);
+        self
+    }
     fn z(&mut self) -> &mut Self {
         self.pb.close();
         self
@@ -142,11 +316,130 @@ impl Ic {
     fn rect(&mut self, x: f32, y: f32, w: f32, h: f32) -> &mut Self {
         self.m(x, y).l(x + w, y).l(x + w, y + h).l(x, y + h).z()
     }
+    fn rr(&mut self, x: f32, y: f32, w: f32, h: f32, r: f32) -> &mut Self {
+        let r = r.min(w / 2.0).min(h / 2.0);
+        let a = r * 0.4477;
+        self.m(x + r, y)
+            .l(x + w - r, y)
+            .c(x + w - a, y, x + w, y + a, x + w, y + r);
+        self.l(x + w, y + h - r)
+            .c(x + w, y + h - a, x + w - a, y + h, x + w - r, y + h);
+        self.l(x + r, y + h).c(x + a, y + h, x, y + h - a, x, y + h - r);
+        self.l(x, y + r).c(x, y + a, x + a, y, x + r, y).z()
+    }
+    fn oval(&mut self, x: f32, y: f32, w: f32, h: f32) -> &mut Self {
+        let (x, y) = self.p(x, y);
+        if let Some(r) = tiny_skia::Rect::from_xywh(x, y, w * self.k, h * self.k) {
+            self.pb.push_oval(r);
+        }
+        self
+    }
     fn finish(self) -> Option<Path> {
         self.pb.finish()
     }
 }
 
+/// Dibuja el icono de una opción en una cuadrícula de 20 × 20 puntos con esquina `o`.
+fn icon(pm: &mut Pixmap, a: UiAction, o: (f32, f32), on: bool, s: f32) {
+    let ink = color(if on { ACCENT } else { INK }, 1.0);
+    let w = 1.75 * s;
+    let mk = || Ic::new(o.0, o.1, s);
+    let mut i = mk();
+    match a {
+        UiAction::Tool(t) => {
+            tool_path(&mut i, t);
+            stroke(pm, i, w, ink);
+        }
+    }
+}
+
+/// Trazado del icono de cada herramienta, con diseños propios.
+fn tool_path(i: &mut Ic, t: Tool) {
+    match t {
+        Tool::Hand => {
+            i.m(7.0, 10.0)
+                .l(7.0, 4.5)
+                .m(10.0, 9.0)
+                .l(10.0, 3.0)
+                .m(13.0, 9.0)
+                .l(13.0, 4.0)
+                .m(16.0, 12.0)
+                .l(16.0, 7.0);
+            i.m(7.0, 10.0)
+                .l(7.0, 12.0)
+                .c(5.5, 10.0, 4.0, 9.5, 3.5, 10.5)
+                .c(3.2, 11.2, 3.8, 12.2, 4.8, 14.0);
+            i.c(6.0, 16.0, 7.0, 17.5, 10.0, 17.5)
+                .c(14.0, 17.5, 16.0, 15.5, 16.0, 12.0);
+        }
+        Tool::Select => {
+            i.m(5.0, 3.0)
+                .l(5.0, 15.5)
+                .l(8.3, 12.5)
+                .l(10.8, 17.0)
+                .l(13.0, 16.0)
+                .l(10.6, 11.5)
+                .l(15.0, 11.5)
+                .z();
+        }
+        Tool::Box => {
+            i.rr(3.5, 4.5, 13.0, 11.0, 2.5);
+        }
+        Tool::Ellipse => {
+            i.oval(3.0, 4.5, 14.0, 11.0);
+        }
+        Tool::Diamond => {
+            i.m(10.0, 3.0).l(17.0, 10.0).l(10.0, 17.0).l(3.0, 10.0).z();
+        }
+        Tool::Arrow => {
+            i.m(4.0, 16.0).l(16.0, 4.0).m(8.5, 4.0).l(16.0, 4.0).l(16.0, 11.5);
+        }
+        Tool::Line => {
+            i.m(4.0, 16.0).l(16.0, 4.0);
+        }
+        Tool::Pen => {
+            i.m(4.0, 16.0)
+                .l(5.0, 12.2)
+                .l(13.5, 3.7)
+                .c(14.3, 2.9, 15.5, 2.9, 16.3, 3.7);
+            i.c(17.1, 4.5, 17.1, 5.7, 16.3, 6.5)
+                .l(7.8, 15.0)
+                .z()
+                .m(12.0, 5.2)
+                .l(14.8, 8.0);
+        }
+        Tool::Text => {
+            i.m(4.0, 4.5)
+                .l(16.0, 4.5)
+                .m(10.0, 4.5)
+                .l(10.0, 16.0)
+                .m(7.5, 16.0)
+                .l(12.5, 16.0);
+        }
+        Tool::Note => {
+            i.m(4.0, 4.0).l(16.0, 4.0).l(16.0, 11.0).l(11.0, 16.0).l(4.0, 16.0).z();
+            i.m(16.0, 11.0).l(11.0, 11.0).l(11.0, 16.0);
+        }
+        Tool::Frame => {
+            i.m(7.0, 3.5)
+                .l(7.0, 16.5)
+                .m(13.0, 3.5)
+                .l(13.0, 16.5)
+                .m(3.5, 7.0)
+                .l(16.5, 7.0)
+                .m(3.5, 13.0)
+                .l(16.5, 13.0);
+        }
+        Tool::Eraser => {
+            i.m(3.5, 12.0)
+                .l(10.5, 5.0)
+                .c(11.2, 4.3, 12.2, 4.3, 12.9, 5.0)
+                .l(15.5, 7.6);
+            i.c(16.2, 8.3, 16.2, 9.3, 15.5, 10.0).l(10.5, 15.0).l(7.0, 15.0).z();
+            i.m(8.0, 7.5).l(13.0, 12.5).m(10.5, 15.0).l(16.5, 15.0);
+        }
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;
