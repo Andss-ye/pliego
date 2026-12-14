@@ -14,7 +14,7 @@ use crate::braille;
 use crate::cli;
 use crate::editor::{Editor, Outcome};
 use crate::tiles::{self, Tiles, UiLayer};
-use crate::ui::{self, Overlay, Tool, UiState};
+use crate::ui::{self, Overlay, Tool, UiAction, UiState};
 
 pub struct App {
     pub path: PathBuf,
@@ -34,6 +34,10 @@ pub struct App {
     /// Letra de la interfaz.
     glyphs: Glyphs,
     pub editor: Editor,
+    /// Opción de la interfaz bajo el mouse.
+    ui_hover: Option<UiAction>,
+    /// El clic empezó sobre la barra o el panel: su arrastre no dibuja.
+    on_ui: bool,
     /// Último texto leído o escrito: un aviso del archivo con este mismo texto es nuestro.
     last_text: String,
     /// Cambios que no se pudieron guardar (el archivo tenía un error); se reintentan.
@@ -64,6 +68,8 @@ impl App {
             braille: false,
             glyphs: Glyphs::ui(),
             editor: Editor::default(),
+            ui_hover: None,
+            on_ui: false,
             last_text: String::new(),
             pending: Vec::new(),
             cursor: "default",
@@ -202,6 +208,7 @@ impl App {
             height: h as f32,
             scale: self.scale(),
             tool: self.editor.tool,
+            hover: self.ui_hover,
         }
     }
 
@@ -304,6 +311,18 @@ impl App {
             MouseEventKind::ScrollLeft => self.scroll(-step, 0.0),
             MouseEventKind::ScrollRight => self.scroll(step, 0.0),
             MouseEventKind::Down(MouseButton::Left) => {
+                let ui = self.ui_state();
+                self.on_ui = !self.braille && ui::covers(&ui, px, py);
+                let action = ui::hit(&ui, px, py).filter(|_| !self.braille);
+                if self.on_ui {
+                    return match action {
+                        Some(UiAction::Tool(tool)) => {
+                            self.editor.tool = tool;
+                            true
+                        }
+                        None => false,
+                    };
+                }
                 if self.editor.tool == Tool::Hand {
                     self.drag = Some((px, py));
                     return self.set_cursor("grabbing");
@@ -322,11 +341,12 @@ impl App {
                 self.pan(lx - px, ly - py);
                 true
             }
-            MouseEventKind::Drag(MouseButton::Left) => {
+            MouseEventKind::Drag(MouseButton::Left) if !self.on_ui => {
                 let outcome = self.editor.drag(&mut self.doc, x, y, tol);
                 self.handle(outcome)
             }
             MouseEventKind::Up(_) => {
+                self.on_ui = false;
                 if self.drag.take().is_some() {
                     return self.set_cursor(self.cursor_for(px, py));
                 }
@@ -334,8 +354,11 @@ impl App {
                 self.handle(outcome)
             }
             MouseEventKind::Moved => {
+                let ui = self.ui_state();
+                let hover = ui::hit(&ui, px, py).filter(|_| !self.braille);
+                let changed = std::mem::replace(&mut self.ui_hover, hover) != hover;
                 let cursor = self.cursor_for(px, py);
-                self.set_cursor(cursor)
+                self.set_cursor(cursor) | changed
             }
             _ => false,
         }
@@ -352,7 +375,15 @@ impl App {
     }
 
     /// Forma del puntero según la herramienta y lo que hay debajo (OSC 22).
-    fn cursor_for(&self, _px: f32, _py: f32) -> &'static str {
+    fn cursor_for(&self, px: f32, py: f32) -> &'static str {
+        let ui = self.ui_state();
+        if !self.braille && ui::covers(&ui, px, py) {
+            return if ui::hit(&ui, px, py).filter(|_| !self.braille).is_some() {
+                "pointer"
+            } else {
+                "default"
+            };
+        }
         match self.editor.tool {
             Tool::Hand => "grab",
             Tool::Text => "text",

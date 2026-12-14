@@ -557,6 +557,7 @@ impl Editor {
             Tool::Ellipse => rect(RectKind::Ellipse),
             Tool::Diamond => rect(RectKind::Diamond),
             Tool::Note => rect(RectKind::Note),
+            Tool::Frame => rect(RectKind::Frame),
             Tool::Text => Shape::Text { x, y },
             Tool::Arrow => {
                 let from = under
@@ -576,7 +577,10 @@ impl Editor {
                 points: vec![(x, y)],
             },
         };
-        let look = self.look.clone();
+        let mut look = self.look.clone();
+        if matches!(tool, Tool::Frame) {
+            look = Look::default();
+        }
         Item {
             id: fresh_id(doc, prefix(&shape), &[]),
             shape,

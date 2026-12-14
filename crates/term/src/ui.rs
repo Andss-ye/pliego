@@ -71,6 +71,8 @@ pub struct UiState {
     /// Píxeles de pantalla por punto: 2 en pantallas Retina.
     pub scale: f32,
     pub tool: Tool,
+    /// Opción bajo el mouse, para resaltarla.
+    pub hover: Option<UiAction>,
 }
 
 /// Marcas sobre el tablero, en píxeles de pantalla.
@@ -89,6 +91,7 @@ pub struct Overlay {
 const INK: u32 = 0x1e1e1e;
 const ACCENT: u32 = 0x4f46e5;
 const ACCENT_BG: u32 = 0xe0e7ff;
+const HOVER_BG: u32 = 0xf1f1f1;
 const BORDER: u32 = 0xe5e5e5;
 const MUTED: u32 = 0x8a8a8a;
 
@@ -99,6 +102,10 @@ type R = [f32; 4];
 struct Layout {
     bar: R,
     items: Vec<(R, UiAction)>,
+}
+
+fn has(r: R, x: f32, y: f32) -> bool {
+    x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]
 }
 
 /// Calcula dónde cae cada botón de la barra y del panel para el tamaño de pantalla dado.
@@ -141,7 +148,13 @@ pub fn regions(ui: &UiState, _glyphs: &Glyphs) -> Vec<R> {
 fn item(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs, r: R, a: UiAction) {
     let s = ui.scale;
     let on = is_active(ui, a);
-    let bg = on.then_some(ACCENT_BG);
+    let bg = if on {
+        Some(ACCENT_BG)
+    } else if ui.hover == Some(a) {
+        Some(HOVER_BG)
+    } else {
+        None
+    };
     if let Some(c) = bg {
         let mut ic = Ic::new(0.0, 0.0, 1.0);
         ic.rr(r[0], r[1], r[2], r[3], 8.0 * s);
@@ -171,6 +184,18 @@ fn item(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs, r: R, a: UiActio
 fn is_active(ui: &UiState, a: UiAction) -> bool {
     let UiAction::Tool(t) = a;
     t == ui.tool
+}
+
+/// Qué opción hay en el punto (x, y) de la pantalla, si hay alguna.
+pub fn hit(ui: &UiState, x: f32, y: f32) -> Option<UiAction> {
+    let l = layout(ui);
+    l.items.iter().find(|(r, _)| has(*r, x, y)).map(|(_, a)| *a)
+}
+
+/// Si (x, y) cae sobre la barra o el panel, aunque no sea sobre una opción: ahí no se dibuja.
+pub fn covers(ui: &UiState, x: f32, y: f32) -> bool {
+    let l = layout(ui);
+    has(l.bar, x, y)
 }
 
 /// Dibuja las marcas de selección, las asas, el recuadro de selección y el resaltado.
