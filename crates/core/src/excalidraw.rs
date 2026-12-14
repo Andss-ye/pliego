@@ -548,11 +548,23 @@ fn convert(o: &Obj, label: Option<&Obj>, id: String, targets: &HashMap<&str, &st
             look.bg = None;
         }
     }
+    let free = custom
+        .and_then(|p| p.get("align"))
+        .and_then(Value::as_array)
+        .and_then(|a| Some((a.first()?.as_f64()?, a.get(1)?.as_f64()?)));
 
     let mut text = label.map(text_of).filter(|t| !t.is_empty());
     if let Some(t) = label {
         look.font = font_of(t);
-        look.align = align_of(t);
+        // El punto libre guardado vale solo si en Excalidraw no se cambió la alineación.
+        let named = align_of(t);
+        look.align = free
+            .map(|(x, y)| Align {
+                x: x.clamp(0.0, 1.0) as f32,
+                y: y.clamp(0.0, 1.0) as f32,
+            })
+            .filter(|a| a.cell() == named.cell())
+            .unwrap_or(named);
         look.text = color_of(t, "strokeColor").filter(|c| *c != color);
     }
 

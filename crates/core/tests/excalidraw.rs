@@ -192,3 +192,29 @@ fn text_inside_a_line_or_frame_stays_loose() {
     assert_eq!(doc.items[2].label.as_deref(), Some("hola"));
     assert!(write(&doc).is_ok());
 }
+
+#[test]
+fn a_free_label_position_survives_excalidraw() {
+    let src = "pliego 1\nbox a \"API\" 0 0 160 80 align=0.3,0.75\nbox b \"B\" 0 100 160 80 align=top-left\n";
+    let doc = parse(src).unwrap();
+    let json = to_excalidraw(&doc);
+    let (back, _) = from_excalidraw(&json).unwrap();
+    assert_eq!(back.items[0].look.align, Align { x: 0.3, y: 0.75 });
+    assert_eq!(back.items[1].look.align, Align::TOP_LEFT);
+    assert!(json.contains("\"align\""), "el punto libre va en customData");
+    assert_eq!(json.matches("\"align\"").count(), 1, "el preset no usa customData");
+}
+
+#[test]
+fn an_alignment_changed_in_excalidraw_wins_over_the_saved_free_point() {
+    let doc = parse("pliego 1\nbox a \"API\" 0 0 200 100 align=0.3,0.7\n").unwrap();
+    let json = to_excalidraw(&doc);
+    // 0,3 y 0,7 caen en la casilla del centro: Excalidraw la ve centrada.
+    assert!(json.contains("\"verticalAlign\":\"middle\""), "{json}");
+    assert!(json.contains("\"align\":[0.3,0.7]"), "sin decimales de más: {json}");
+    let edited = json.replace("\"verticalAlign\":\"middle\"", "\"verticalAlign\":\"top\"");
+    let (back, _) = from_excalidraw(&edited).unwrap();
+    assert_eq!(back.items[0].look.align.cell().1, 0, "arriba, como en Excalidraw");
+    let (same, _) = from_excalidraw(&json).unwrap();
+    assert_eq!(same.items[0].look.align, Align { x: 0.3, y: 0.7 });
+}
