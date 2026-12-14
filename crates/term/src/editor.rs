@@ -49,6 +49,7 @@ pub struct Editor {
     /// Estilo para lo próximo que se dibuje.
     pub look: Look,
     pub editing: Option<Editing>,
+    pub hover: Option<String>,
     gesture: Option<(Gesture, Doc)>,
     undo: Vec<Change>,
     redo: Vec<Change>,
@@ -67,6 +68,7 @@ impl Default for Editor {
             selected: Vec::new(),
             look: Look::default(),
             editing: None,
+            hover: None,
             gesture: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -296,6 +298,15 @@ impl Editor {
         let mut before = start;
         self.push_undo(apply(&mut before, &change));
         Outcome::Commit(change)
+    }
+
+    /// Marca la figura bajo el mouse; devuelve si cambió.
+    pub fn hover(&mut self, doc: &Doc, x: f32, y: f32, tol: f32) -> bool {
+        let now = match self.tool {
+            Tool::Select | Tool::Eraser => hit(doc, x, y, tol).map(|i| doc.items[i].id.clone()),
+            _ => None,
+        };
+        std::mem::replace(&mut self.hover, now) != self.hover
     }
 
     /// Teclas del editor. `None` si la tecla no es suya.
