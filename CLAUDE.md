@@ -14,4 +14,5 @@ Pizarra nativa para la terminal (Rust). Plan y estado: `odd/tasks/pliego.md`.
 - Nunca copiar código de tldraw (licencia sin uso en producción). Solo ideas y el algoritmo MIT de perfect-freehand.
 - El formato `.pliego` es lo que escribe el agente: cada atributo nuevo con valor por defecto que no se escribe.
 - `crates/core` no depende de nada de terminal ni de render: también compila a WebAssembly.
+- Licencias: `crates/core` es MIT; el resto es AGPL-3.0-or-later con CLA. Mover código de render o term a core lo vuelve MIT: solo con permiso del dueño.
 - Al tocar la web, la nube o el reparto de repos, leer `docs/arquitectura.md`.

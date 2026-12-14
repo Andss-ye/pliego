@@ -57,6 +57,7 @@ The agent skill in `skills/pliego/SKILL.md` documents every attribute.
 
 pliego is licensed under the [GNU Affero General Public License v3.0 or later](LICENSE) (AGPL-3.0-or-later). You can use, study, change and share it. If you distribute a modified version, or run one as a network service, you must publish its complete source code under the same license.
 
+- **The `.pliego` format is MIT:** `crates/core` (model, format, editing, layout, `.excalidraw`) is under the [MIT license](crates/core/LICENSE), so any app or agent can read and write `.pliego` boards.
 - **Commercial license:** to build pliego into a product without the AGPL obligations, open an issue or contact [@Andss-ye](https://github.com/Andss-ye).
 - **Contributing:** welcome; see [CONTRIBUTING.md](CONTRIBUTING.md). Contributors sign the [CLA](CLA.md) once.
 - **Name and logo:** not covered by the AGPL; see [TRADEMARKS.md](TRADEMARKS.md).
