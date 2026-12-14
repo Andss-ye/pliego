@@ -1,0 +1,149 @@
+//! pliego: muestra un tablero `.pliego` en el pane y lo vuelve a dibujar cuando el archivo cambia.
+//! Espera eventos bloqueado: sin teclas, mouse ni cambios en el archivo no usa CPU.
+
+mod app;
+mod braille;
+mod editor;
+
+use std::io::{self, Write as _};
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use crossterm::event::{
+    self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind, KeyboardEnhancementFlags,
+    PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+};
+use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
+use crossterm::{cursor, execute};
+
+use app::App;
+
+enum Message {
+    Input(Event),
+}
+
+const USAGE: &str = "uso:
+  pliego <archivo>            abre el tablero en este panel";
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let file = |at: usize| {
+        args.get(at)
+            .map(|a| std::path::absolute(a).unwrap_or_else(|_| PathBuf::from(a)))
+            .unwrap_or_else(|| {
+                eprintln!("{USAGE}");
+                std::process::exit(2);
+            })
+    };
+    let result = match args.first().map(String::as_str) {
+        None | Some("-h" | "--help") => {
+            println!("{USAGE}");
+            return;
+        }
+        Some(_) => view(file(0)),
+    };
+    if let Err(e) = result {
+        eprintln!("pliego: {e}");
+        std::process::exit(1);
+    }
+}
+
+fn view(path: PathBuf) -> Result<(), String> {
+    if !path.exists() {
+        std::fs::write(&path, "pliego 1\n").map_err(|e| format!("no se pudo crear {}: {e}", path.display()))?;
+    }
+    let path = path.canonicalize().unwrap_or(path);
+    run(path).map_err(|e| e.to_string())
+}
+
+fn run(path: PathBuf) -> io::Result<()> {
+    let (tx, rx) = mpsc::channel();
+    let input_tx = tx.clone();
+
+    let mut out = io::stdout();
+    terminal::enable_raw_mode()?;
+    let _restore = Restore;
+    execute!(out, EnterAlternateScreen, cursor::Hide, EnableMouseCapture)?;
+    // Protocolo de teclado de kitty: así llega Cmd (SUPER) en macOS.
+    if terminal::supports_keyboard_enhancement().unwrap_or(false) {
+        execute!(
+            out,
+            PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES)
+        )?;
+    }
+    // Sin caracteres de control: un nombre de archivo no puede mandar órdenes a la terminal.
+    let name: String = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .chars()
+        .filter(|c| !c.is_control())
+        .collect();
+    write!(out, "\x1b]2;{name} · pliego\x07")?;
+    // La lectura de teclas empieza después de la consulta del teclado: las dos leen la misma entrada.
+    let input = input_tx;
+    std::thread::spawn(move || {
+        while let Ok(e) = event::read() {
+            if input.send(Message::Input(e)).is_err() {
+                break;
+            }
+        }
+    });
+
+    let previous = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        restore();
+        previous(info);
+    }));
+
+    let mut app = App::new(path);
+    app.braille = true;
+    app.reload();
+    app.resize();
+    app.fit();
+    app.draw(&mut out)?;
+
+    while let Ok(first) = rx.recv() {
+        let mut dirty = false;
+        let mut quit = false;
+        // Todo lo que llegó junto se aplica antes de dibujar una sola vez.
+        for message in std::iter::once(first).chain(std::iter::from_fn(|| rx.recv_timeout(Duration::ZERO).ok())) {
+            match message {
+                Message::Input(Event::Resize(..)) => {
+                    app.resize();
+                    dirty = true;
+                }
+                Message::Input(Event::Key(key)) if key.kind != KeyEventKind::Release => match app.key(key) {
+                    Some(true) => dirty = true,
+                    Some(false) => {}
+                    None => quit = true,
+                },
+                _ => {}
+            }
+        }
+        if quit {
+            break;
+        }
+        if dirty {
+            app.draw(&mut out)?;
+        }
+    }
+    Ok(())
+}
+
+/// Devuelve la terminal a su estado normal al salir de `run`, también si sale por un error.
+struct Restore;
+
+impl Drop for Restore {
+    fn drop(&mut self) {
+        restore();
+    }
+}
+
+fn restore() {
+    let mut out = io::stdout();
+    let _ = execute!(out, PopKeyboardEnhancementFlags);
+    let _ = execute!(out, DisableMouseCapture, cursor::Show, LeaveAlternateScreen);
+    let _ = terminal::disable_raw_mode();
+}

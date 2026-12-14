@@ -1,0 +1,15 @@
+[package]
+name = "pliego"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[[bin]]
+name = "pliego"
+path = "src/main.rs"
+
+[dependencies]
+crossterm = "0.29"
+pliego-core = { version = "0.0.0", path = "../core" }
+pliego-render = { version = "0.0.0", path = "../render" }
+tiny-skia = "0.12"
