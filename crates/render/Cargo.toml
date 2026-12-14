@@ -11,3 +11,7 @@ pliego-core = { version = "0.0.0", path = "../core" }
 roughr = "0.14"
 tiny-skia = "0.12"
 ttf-parser = "0.25"
+
+# `roughr` usa `rand`; en el navegador el azar sale de `crypto.getRandomValues`.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
