@@ -5,6 +5,7 @@ mod app;
 mod braille;
 mod cli;
 mod editor;
+mod ui;
 
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
