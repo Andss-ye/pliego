@@ -503,8 +503,19 @@ impl Editor {
             head: look.head,
             arrows,
             text,
+            label: match chosen.as_slice() {
+                [item] if item.label.is_some() && matches!(item.shape, Shape::Rect { .. }) => Some((
+                    match item.look.text {
+                        Some(pliego_core::Color::Named(p)) => Some(p),
+                        _ => None,
+                    },
+                    item.look.align,
+                )),
+                _ => None,
+            },
         })
     }
+
     pub fn undo(&mut self, doc: &mut Doc) -> Outcome {
         let Some(change) = self.undo.pop() else {
             return Outcome::Nothing;
@@ -933,6 +944,8 @@ fn set_look(look: &mut Look, action: UiAction) {
         UiAction::Style(s) => look.style = Some(s),
         UiAction::Font(f) => look.font = f,
         UiAction::Head(h) => look.head = h,
+        UiAction::TextColor(c) => look.text = c.map(pliego_core::Color::Named),
+        UiAction::Align(a) => look.align = a,
         UiAction::Tool(_) | UiAction::Menu | UiAction::Run(_) => {}
     }
 }
@@ -1349,6 +1362,32 @@ mod tests {
         let (x0, y0) = label_x0(&doc);
         drag(&mut ed, &mut doc, (x0 + 5.0, y0 + 5.0), (x0 + 35.0, y0 + 5.0));
         assert_eq!(write(&doc).unwrap(), "pliego 1\nbox a \"API\" 30 0 300 150\n");
+    }
+
+    #[test]
+    fn the_nine_old_names_still_work() {
+        let doc = parse("pliego 1\nbox a \"A\" 0 0 300 150 align=bottom-right\n").unwrap();
+        assert_eq!(doc.items[0].look.align, pliego_core::Align::BOTTOM_RIGHT);
+        let mut ed = Editor {
+            selected: vec!["a".into()],
+            ..Editor::default()
+        };
+        let mut doc = doc;
+        ed.style(&mut doc, UiAction::Align(pliego_core::Align::TOP));
+        assert!(write(&doc).unwrap().contains("align=top\n"));
+    }
+
+    #[test]
+    fn the_panel_sets_text_color_and_position() {
+        let mut doc = parse("pliego 1\nbox a \"API\" 0 0 300 150\n").unwrap();
+        let mut ed = Editor {
+            selected: vec!["a".into()],
+            ..Editor::default()
+        };
+        assert_eq!(ed.panel(&doc).unwrap().label, Some((None, pliego_core::Align::CENTER)));
+        ed.style(&mut doc, UiAction::TextColor(Some(pliego_core::Palette::Red)));
+        ed.style(&mut doc, UiAction::Align(pliego_core::Align::BOTTOM));
+        assert!(write(&doc).unwrap().contains("text=red align=bottom"));
     }
 
     #[test]
