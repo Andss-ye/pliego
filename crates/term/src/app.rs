@@ -6,11 +6,12 @@ use std::path::PathBuf;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
 use crossterm::terminal;
 use pliego_core::{Doc, parse};
-use pliego_render::{Renderer, View, board_bounds};
+use pliego_render::{Renderer, View, board_bounds, extent};
 use tiny_skia::Pixmap;
 
 use crate::braille;
-use crate::editor::Editor;
+use crate::editor::{Editor, Outcome};
+use crate::ui::{self, Overlay};
 
 pub struct App {
     pub path: PathBuf,
@@ -74,6 +75,12 @@ impl App {
             Err(e) => self.error = Some(e.to_string()),
         }
         true
+    }
+
+    fn handle(&mut self, outcome: Outcome) -> bool {
+        match outcome {
+            Outcome::Redraw => true,
+        }
     }
 
     pub fn resize(&mut self) {
@@ -155,7 +162,10 @@ impl App {
             KeyCode::Right => self.pan(step, 0.0),
             KeyCode::Up => self.pan(0.0, -step),
             KeyCode::Down => self.pan(0.0, step),
-            _ => return Some(false),
+            _ => {
+                let outcome = self.editor.key(&mut self.doc, key);
+                return Some(outcome.is_some_and(|o| self.handle(o)));
+            }
         }
         Some(true)
     }
@@ -195,13 +205,32 @@ impl App {
         true
     }
 
+    /// Marcas de selección en píxeles de pantalla.
+    fn overlay(&self) -> Overlay {
+        let screen = |(x0, y0, x1, y1): (f32, f32, f32, f32)| {
+            let (v, z) = (self.view, self.view.zoom);
+            ((x0 - v.x) * z, (y0 - v.y) * z, (x1 - v.x) * z, (y1 - v.y) * z)
+        };
+        let item_box = |id: &String| {
+            let item = self.doc.items.iter().find(|i| &i.id == id)?;
+            extent(&self.doc, item).map(screen)
+        };
+        Overlay {
+            selected: self.editor.selected.iter().filter_map(item_box).collect(),
+            ..Default::default()
+        }
+    }
+
     pub fn draw(&mut self, out: &mut io::Stdout) -> io::Result<()> {
+        let overlay = self.overlay();
+        let scale = self.scale();
         let screen = self.pixels();
         if screen.0 == 0 || screen.1 == 0 {
             return Ok(());
         }
         if let Some(pixmap) = self.pixmap.as_mut().filter(|_| self.braille) {
             self.renderer.render(&self.doc, pixmap, self.view);
+            ui::draw_overlay(pixmap, &overlay, scale);
             let mut text = format!("\x1b[?2026h{}", braille::frame(pixmap, self.size.0, self.size.1));
             text.push_str("\x1b[?2026l");
             out.write_all(text.as_bytes())?;
@@ -242,6 +271,19 @@ mod tests {
     }
 
     #[test]
+    fn cmd_works_like_ctrl_on_a_mac() {
+        let mut app = app();
+        app.editor.mac = true;
+        app.doc = parse("pliego 1\nbox a 0 0 100 50\n").unwrap();
+        app.key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::SUPER));
+        assert_eq!(app.editor.selected, vec!["a".to_string()]);
+        let zoom = app.view.zoom;
+        app.key(KeyEvent::new(KeyCode::Char('0'), KeyModifiers::SUPER));
+        assert_eq!(app.view.zoom, 1.0);
+        assert_ne!(zoom, 1.0);
+    }
+
+    #[test]
     fn cmd_c_on_a_mac_does_not_quit() {
         let mut app = app();
         app.editor.mac = true;
@@ -254,6 +296,17 @@ mod tests {
                 .is_none(),
             "Ctrl+C sí sale"
         );
+    }
+
+    #[test]
+    fn on_linux_super_does_nothing_and_ctrl_is_the_main_key() {
+        let mut app = app();
+        app.editor.mac = false;
+        app.doc = parse("pliego 1\nbox a 0 0 100 50\n").unwrap();
+        app.key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::SUPER));
+        assert!(app.editor.selected.is_empty(), "Super+A no selecciona en Linux");
+        app.key(KeyEvent::new(KeyCode::Char('a'), KeyModifiers::CONTROL));
+        assert_eq!(app.editor.selected, vec!["a".to_string()]);
     }
 
     #[test]
