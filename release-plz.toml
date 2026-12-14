@@ -1,0 +1,26 @@
+# Una sola versión y un solo tag (vX.Y.Z) para todo pliego; dist publica los binarios con ese tag.
+# Las versiones salen de los tags de git (pliego no está en crates.io) y solo se publica
+# con el merge del PR de release-plz.
+[workspace]
+git_only = true
+release_always = false
+semver_check = false
+git_release_enable = false
+git_tag_enable = false
+changelog_update = false
+
+[[package]]
+name = "pliego"
+git_tag_enable = true
+git_tag_name = "v{{ version }}"
+changelog_update = true
+changelog_path = "CHANGELOG.md"
+changelog_include = ["pliego-core", "pliego-render"]
+
+[[package]]
+name = "pliego-core"
+release = false
+
+[[package]]
+name = "pliego-render"
+release = false

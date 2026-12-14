@@ -6,7 +6,7 @@ members = ["crates/*"]
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/Andss-ye/pliego"
-version = "0.0.0"
+version = "0.1.0"
 
 [profile.release]
 opt-level = 3

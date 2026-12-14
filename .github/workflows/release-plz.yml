@@ -1,0 +1,47 @@
+name: release-plz
+
+on:
+  push:
+    branches: [main]
+
+jobs:
+  # Tras el merge del PR de versión: crea el tag vX.Y.Z, que dispara release.yml.
+  release:
+    if: github.repository_owner == 'Andss-ye'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: release-plz/action@v0.5
+        with:
+          command: release
+        env:
+          # Un tag creado con GITHUB_TOKEN no dispara otros workflows: hace falta el token propio.
+          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
+
+  # Mantiene abierto el PR «release vX.Y.Z» con la versión y el CHANGELOG de los commits nuevos.
+  pr:
+    if: github.repository_owner == 'Andss-ye'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    concurrency:
+      group: release-plz-${{ github.ref }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: release-plz/action@v0.5
+        with:
+          command: release-pr
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN }}
