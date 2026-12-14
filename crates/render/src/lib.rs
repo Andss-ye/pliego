@@ -3,6 +3,7 @@
 //! La geometría de cada elemento se calcula una vez en coordenadas del mundo y se guarda;
 //! desplazar o hacer zoom solo vuelve a pintar esos trazos con otra transformación.
 
+mod glyphs;
 mod shapes;
 
 use std::collections::HashMap;
@@ -10,6 +11,7 @@ use std::collections::HashMap;
 use pliego_core::{Color, Doc, Fill, Item, Palette, RectKind, Shape, Size};
 use tiny_skia::{FillRule, Paint, Path, Pixmap, Stroke, StrokeDash, Transform};
 
+pub use glyphs::Glyphs;
 pub use shapes::{bounds, ends};
 
 /// Qué parte del mundo se ve: su esquina superior izquierda y los píxeles por unidad.
@@ -53,6 +55,7 @@ pub fn fingerprint(doc: &Doc, item: &Item) -> u64 {
 #[derive(Default)]
 pub struct Renderer {
     cache: HashMap<String, Cached>,
+    glyphs: Glyphs,
 }
 
 impl Renderer {
@@ -82,9 +85,73 @@ impl Renderer {
             for op in &self.cache[&item.id].ops {
                 paint(pixmap, op, ts);
             }
+            self.label(pixmap, doc, item, view);
         }
         self.cache.retain(|id, _| live.contains(id.as_str()));
         shown
+    }
+
+    fn label(&mut self, pixmap: &mut Pixmap, doc: &Doc, item: &Item, view: View) {
+        let Some(l) = label_spec(doc, item) else { return };
+        let (sx, sy) = ((l.x - view.x) * view.zoom, (l.y - view.y) * view.zoom);
+        let size = l.size * view.zoom;
+        if l.boxed {
+            self.glyphs
+                .draw_boxed(pixmap, l.text, sx, sy, size, l.color, rgb(PAPER, 255));
+        } else {
+            self.glyphs.draw_at(pixmap, l.text, sx, sy, size, l.color, l.at);
+        }
+    }
+}
+
+/// Texto de un elemento ya resuelto en coordenadas del mundo: dónde, de qué tamaño y de qué color.
+struct Label<'a> {
+    text: &'a str,
+    x: f32,
+    y: f32,
+    size: f32,
+    color: u32,
+    at: (f32, f32),
+    /// Va centrado sobre un recuadro del color del papel (etiqueta de flecha).
+    boxed: bool,
+}
+
+fn label_spec<'a>(doc: &Doc, item: &'a Item) -> Option<Label<'a>> {
+    let text = item.label.as_deref()?;
+    let size = font_size(item.look.size);
+    let color = color(item.look.color);
+    let plain = |x: f32, y: f32, size: f32, color: u32, at: (f32, f32)| Label {
+        text,
+        x,
+        y,
+        size,
+        color,
+        at,
+        boxed: false,
+    };
+    match &item.shape {
+        Shape::Rect {
+            kind: RectKind::Frame,
+            x,
+            y,
+            ..
+        } => Some(plain(
+            *x,
+            y - size * 1.3,
+            size * 0.8,
+            palette(Palette::Grey),
+            (0.0, 0.0),
+        )),
+        Shape::Rect { x, y, w, h, .. } => Some(plain(x + w / 2.0, y + h / 2.0, size, color, (0.5, 0.5))),
+        Shape::Text { x, y } => Some(plain(*x, *y, size, color, (0.0, 0.0))),
+        Shape::Arrow { .. } => {
+            let ((ax, ay), (bx, by)) = shapes::ends(doc, item)?;
+            Some(Label {
+                boxed: true,
+                ..plain((ax + bx) / 2.0, (ay + by) / 2.0, size * 0.85, color, (0.5, 0.5))
+            })
+        }
+        Shape::Path { .. } => None,
     }
 }
 
