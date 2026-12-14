@@ -283,6 +283,94 @@ pub fn open(path: &Path) -> Result<bool, String> {
     Ok(true)
 }
 
+const REX_PLUGIN: &str = include_str!("../../../hosts/rex/pliego.lua");
+const BEGIN: &str = "-- >>> pliego >>>";
+const END: &str = "-- <<< pliego <<<";
+
+/// Carpeta de configuración de Rex: la de `REX_CONFIG`, o `rex` dentro de la de XDG o de `~/.config`.
+fn rex_config() -> Result<PathBuf, String> {
+    if let Ok(file) = std::env::var("REX_CONFIG") {
+        return Ok(PathBuf::from(file));
+    }
+    let base = std::env::var("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .map_err(|_| "no se encontró la carpeta de configuración")?;
+    Ok(base.join("rex").join("init.lua"))
+}
+
+/// `init` con el bloque de pliego: reemplaza el que haya o lo agrega al final.
+fn with_block(init: &str, block: &str) -> String {
+    let rest = without_block(init);
+    let sep = if rest.is_empty() || rest.ends_with("\n\n") {
+        ""
+    } else if rest.ends_with('\n') {
+        "\n"
+    } else {
+        "\n\n"
+    };
+    format!("{rest}{sep}{block}")
+}
+
+/// `init` sin el bloque de pliego.
+fn without_block(init: &str) -> String {
+    let (Some(start), Some(end)) = (init.find(BEGIN), init.find(END)) else {
+        return init.to_string();
+    };
+    if end < start {
+        return init.to_string();
+    }
+    let after = init[end + END.len()..]
+        .strip_prefix('\n')
+        .unwrap_or(&init[end + END.len()..]);
+    let before = init[..start]
+        .strip_suffix("\n\n")
+        .map_or(&init[..start], |b| &init[..b.len() + 1]);
+    format!("{before}{after}")
+}
+
+fn lua_string(text: &str) -> String {
+    format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+/// `pliego rex install|uninstall`: la acción «Pliego: abrir tablero» en la paleta de Rex.
+pub fn rex(install: bool) -> Result<(), String> {
+    let config = rex_config()?;
+    let plugin = config.with_file_name("plugins").join("pliego").join("init.lua");
+    let init_path = real_path(&config);
+    let init = match std::fs::read_to_string(&init_path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(format!("no se pudo leer {}: {e}", init_path.display())),
+    };
+    let next = if install {
+        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(plugin.parent().expect("tiene carpeta")).map_err(|e| e.to_string())?;
+        std::fs::write(&plugin, REX_PLUGIN).map_err(|e| format!("no se pudo escribir {}: {e}", plugin.display()))?;
+        let block = format!(
+            "{BEGIN}\n-- Lo gestiona `pliego rex install`; `pliego rex uninstall` lo quita.\ndofile({}).setup({{ bin = {} }})\n{END}\n",
+            lua_string(&plugin.to_string_lossy()),
+            lua_string(&exe.to_string_lossy()),
+        );
+        with_block(&init, &block)
+    } else {
+        let _ = std::fs::remove_dir_all(plugin.parent().expect("tiene carpeta"));
+        without_block(&init)
+    };
+    if next != init {
+        let tmp = temporary(&init_path);
+        std::fs::write(&tmp, &next).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &init_path).map_err(|e| format!("no se pudo guardar {}: {e}", init_path.display()))?;
+    }
+    let reload = run(&["rex".into(), "config".into(), "reload".into()]);
+    match (install, reload) {
+        (true, Ok(_)) => println!("listo: «Pliego: abrir tablero» está en la paleta de Rex"),
+        (false, Ok(_)) => println!("quitado de Rex"),
+        (_, Err(e)) => println!("guardado en {}; Rex no recargó ({e})", init_path.display()),
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -351,6 +439,33 @@ mod tests {
         assert_eq!(cmd.last().unwrap(), "'/bin/pliego' '/a b/t.pliego'");
         assert!(Host::None.split_command(&viewer, Path::new("/")).is_none());
     }
+
+    #[test]
+    fn the_rex_block_is_added_once_replaced_and_removed_cleanly() {
+        let init = "-- mi config\nrex.bind(\"x\")\n";
+        let block = format!("{BEGIN}\ndofile(\"a\")\n{END}\n");
+        let once = with_block(init, &block);
+        assert_eq!(once, format!("{init}\n{block}"));
+        let other = format!("{BEGIN}\ndofile(\"b\")\n{END}\n");
+        let twice = with_block(&once, &other);
+        assert_eq!(twice.matches(BEGIN).count(), 1);
+        assert!(twice.contains("dofile(\"b\")"));
+        assert_eq!(without_block(&twice), init);
+        assert_eq!(without_block(init), init);
+        assert_eq!(with_block("", &block), block);
+    }
+
+    #[test]
+    fn the_rex_block_keeps_what_comes_after_it() {
+        let init = format!("antes\n\n{BEGIN}\nx\n{END}\ndespués\n");
+        assert_eq!(without_block(&init), "antes\ndespués\n");
+    }
+
+    #[test]
+    fn lua_strings_are_escaped() {
+        assert_eq!(lua_string(r#"/a "b"\c"#), r#""/a \"b\"\\c""#);
+    }
+
     #[test]
     fn saving_through_a_symlink_keeps_the_link() {
         let path = scratch("link");
