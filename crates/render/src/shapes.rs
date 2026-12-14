@@ -1,6 +1,7 @@
 //! Geometría de cada elemento: contornos, rellenos y puntas de flecha en coordenadas del mundo.
 
-use pliego_core::{Dash, Doc, End, Head, Item, RectKind, Shape, Style};
+use perfect_freehand::{InputPoint, StrokeOptions, get_stroke};
+use pliego_core::{Dash, Doc, End, Head, Item, PathKind, RectKind, Shape, Style};
 use roughr::core::{FillStyle, OpSetType, OpType, OptionsBuilder};
 use roughr::generator::Generator;
 use roughr::{Point2D, Srgba};
@@ -136,7 +137,16 @@ pub fn build(doc: &Doc, item: &Item) -> Vec<Op> {
             }
         }
         Shape::Text { .. } => {}
-        Shape::Path { points, .. } => {
+        Shape::Path {
+            kind: PathKind::Ink,
+            points,
+        } => {
+            ops.push(Op::Fill(freehand(points, width * 1.6, 0.5, false), ink, 255));
+        }
+        Shape::Path {
+            kind: PathKind::Line,
+            points,
+        } => {
             ops.extend(outline_ops(
                 style, points, false, false, seed, look.rough, width, ink, dash,
             ));
@@ -199,6 +209,13 @@ fn outline_ops(
 ) -> Vec<Op> {
     match (style, &dash) {
         (Style::Sketch, _) => rough(pts, smooth, seed, rough_level, width, Some((ink, dash)), None, closed),
+        (Style::Draw, None) => {
+            let mut path = wobble(pts, closed, seed);
+            if closed {
+                path.push(path[0]);
+            }
+            vec![Op::Fill(freehand(&path, width * 1.5, 0.15, closed), ink, 255)]
+        }
         _ => vec![Op::Stroke(polygon(pts, closed), width, ink, dash)],
     }
 }
@@ -269,6 +286,58 @@ fn rough(
         }
     }
     ops
+}
+
+/// Contorno de tinta con perfect-freehand, como polígono para rellenar.
+fn freehand(pts: &[Pt], size: f32, thinning: f32, closed: bool) -> Path {
+    let input: Vec<InputPoint> = pts
+        .iter()
+        .map(|p| InputPoint::Array([p.0 as f64, p.1 as f64], None))
+        .collect();
+    let options = StrokeOptions {
+        size: Some(size as f64),
+        thinning: Some(thinning as f64),
+        smoothing: Some(0.5),
+        streamline: Some(0.5),
+        simulate_pressure: Some(thinning > 0.3),
+        last: Some(true),
+        closed: Some(closed),
+        ..StrokeOptions::default()
+    };
+    let outline: Vec<Pt> = get_stroke(&input, &options)
+        .iter()
+        .map(|p| (p[0] as f32, p[1] as f32))
+        .collect();
+    polygon(&outline, true)
+}
+
+/// Puntos intermedios con un leve temblor de mano, estable para un mismo id.
+fn wobble(pts: &[Pt], closed: bool, seed: u64) -> Vec<Pt> {
+    let mut state = seed | 1;
+    let mut rand = || {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % 1000) as f32 / 1000.0 - 0.5
+    };
+    let n = pts.len();
+    let segments = if closed { n } else { n.saturating_sub(1) };
+    let mut out = Vec::new();
+    for i in 0..segments {
+        let (a, b) = (pts[i], pts[(i + 1) % n]);
+        let steps = ((b.0 - a.0).hypot(b.1 - a.1) / 14.0).ceil().max(1.0) as usize;
+        for s in 0..steps {
+            let t = s as f32 / steps as f32;
+            out.push((
+                a.0 + (b.0 - a.0) * t + rand() * 1.4,
+                a.1 + (b.1 - a.1) * t + rand() * 1.4,
+            ));
+        }
+    }
+    if !closed && let Some(last) = pts.last() {
+        out.push(*last);
+    }
+    out
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Vec<Pt> {
