@@ -40,6 +40,7 @@ pub(crate) type Result<T> = std::result::Result<T, String>;
 pub fn parse(text: &str) -> std::result::Result<Doc, ParseError> {
     let mut doc: Option<Doc> = None;
     let mut seen = HashSet::new();
+    let mut arrows = Vec::new();
     for (index, raw) in text.lines().enumerate() {
         let line = index + 1;
         let trimmed = raw.trim();
@@ -55,6 +56,9 @@ pub fn parse(text: &str) -> std::result::Result<Doc, ParseError> {
                 if !seen.insert(item.id.clone()) {
                     return Err(fail(format!("id repetido «{}»", item.id)));
                 }
+                if matches!(item.shape, Shape::Arrow { .. }) {
+                    arrows.push((line, doc.items.len()));
+                }
                 doc.items.push(item);
             }
         }
@@ -63,6 +67,23 @@ pub fn parse(text: &str) -> std::result::Result<Doc, ParseError> {
         line: 1,
         message: "falta la cabecera «pliego 1»".into(),
     })?;
+    let arrow_ids: HashSet<&str> = arrows.iter().map(|&(_, at)| doc.items[at].id.as_str()).collect();
+    for &(line, at) in &arrows {
+        if let Shape::Arrow { from, to } = &doc.items[at].shape {
+            for end in [from, to] {
+                if let End::Item(id) = end {
+                    let message = if !seen.contains(id) {
+                        format!("la flecha apunta a «{id}», que no existe")
+                    } else if arrow_ids.contains(id.as_str()) {
+                        format!("una flecha no puede apuntar a otra flecha («{id}»)")
+                    } else {
+                        continue;
+                    };
+                    return Err(ParseError { line, message });
+                }
+            }
+        }
+    }
     Ok(doc)
 }
 
@@ -97,7 +118,7 @@ pub(crate) fn item(tokens: &[Token]) -> Result<Item> {
     if !valid_id(&id) {
         return Err(format!("id inválido «{id}»; usa letras, números, _ - ."));
     }
-    let label;
+    let mut label = None;
     let shape = match kind {
         "box" | "ellipse" | "diamond" | "frame" | "note" => {
             label = take_quoted(&mut rest);
@@ -125,6 +146,31 @@ pub(crate) fn item(tokens: &[Token]) -> Result<Item> {
             let n = numbers(&mut rest, 2).map_err(|_| "text necesita x y".to_string())?;
             Shape::Text { x: n[0], y: n[1] }
         }
+        "line" | "ink" => {
+            let mut points = Vec::new();
+            while let [Token::Word(word), tail @ ..] = rest
+                && !word.contains('=')
+            {
+                points.push(point(word)?);
+                rest = tail;
+            }
+            if points.len() < 2 {
+                return Err(format!("{kind} necesita al menos dos puntos"));
+            }
+            let kind = if kind == "line" { PathKind::Line } else { PathKind::Ink };
+            Shape::Path { kind, points }
+        }
+        "arrow" => match rest {
+            [Token::Word(from), Token::Word(arrow), Token::Word(to), tail @ ..] if arrow == "->" => {
+                rest = tail;
+                label = take_quoted(&mut rest);
+                Shape::Arrow {
+                    from: end(from)?,
+                    to: end(to)?,
+                }
+            }
+            _ => return Err("arrow necesita «desde -> hasta»".into()),
+        },
         other => return Err(format!("tipo desconocido «{other}»")),
     };
     let mut look = Look::default();
@@ -203,6 +249,21 @@ fn number(word: &str) -> Result<f32> {
         .ok()
         .filter(|n| n.is_finite())
         .ok_or_else(|| format!("número inválido «{word}»"))
+}
+
+fn point(word: &str) -> Result<(f32, f32)> {
+    let (x, y) = word
+        .split_once(',')
+        .ok_or_else(|| format!("punto inválido «{word}»; se escribe x,y"))?;
+    Ok((number(x)?, number(y)?))
+}
+
+fn end(word: &str) -> Result<End> {
+    if word.contains(',') {
+        point(word).map(|(x, y)| End::Point(x, y))
+    } else {
+        Ok(End::Item(word.to_string()))
+    }
 }
 
 fn attr(token: &Token) -> Result<(&str, &str)> {
@@ -319,11 +380,33 @@ pub(crate) fn line(out: &mut String, item: &Item) {
             quoted(out);
             let _ = write!(out, " {x} {y}");
         }
+        Shape::Path { kind, points } => {
+            let _ = write!(
+                out,
+                "{} {}",
+                if *kind == PathKind::Line { "line" } else { "ink" },
+                item.id
+            );
+            for (x, y) in points {
+                let _ = write!(out, " {x},{y}");
+            }
+        }
+        Shape::Arrow { from, to } => {
+            let _ = write!(out, "arrow {} {} -> {}", item.id, end_text(from), end_text(to));
+            quoted(out);
+        }
     }
     let look = &item.look;
     let base = Look::default();
     if look.color != base.color {
         let _ = write!(out, " color={}", color_text(look.color));
+    }
+}
+
+fn end_text(end: &End) -> String {
+    match end {
+        End::Point(x, y) => format!("{x},{y}"),
+        End::Item(id) => id.clone(),
     }
 }
 
