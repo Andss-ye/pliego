@@ -671,6 +671,54 @@ mod tests {
         assert_eq!((p.cell, p.offset, p.crop.0), ((21, 0), (2, 0), 0));
     }
 
+    fn ui() -> UiState {
+        UiState {
+            width: 1000.0,
+            height: 600.0,
+            scale: 1.0,
+            tool: crate::ui::Tool::Select,
+            panel: None,
+            hover: None,
+            menu: false,
+            context: None,
+            toast: None,
+            prompt: None,
+            zoom: 1.0,
+            mac: true,
+        }
+    }
+
+    #[test]
+    fn the_interface_uploads_only_the_piece_that_changed() {
+        let mut layer = UiLayer::default();
+        let mut glyphs = Glyphs::ui();
+        let mut out = Vec::new();
+        layer.frame(&ui(), &mut glyphs, (1000, 600), (10.0, 20.0), &mut out);
+        let first = String::from_utf8_lossy(&out).matches("a=t").count();
+        assert!(first >= 2, "barra, botón ☰ y zoom: {first}");
+        let mut out = Vec::new();
+        layer.frame(&ui(), &mut glyphs, (1000, 600), (10.0, 20.0), &mut out);
+        assert!(out.is_empty(), "nada cambió");
+        let mut zoomed = ui();
+        zoomed.zoom = 1.5;
+        layer.frame(&zoomed, &mut glyphs, (1000, 600), (10.0, 20.0), &mut out);
+        assert_eq!(
+            String::from_utf8_lossy(&out).matches("a=t").count(),
+            1,
+            "solo la píldora de zoom"
+        );
+    }
+
+    #[test]
+    fn touching_pieces_become_one_image() {
+        let r = merged(
+            vec![[0.0, 0.0, 10.0, 10.0], [5.0, 5.0, 10.0, 10.0], [50.0, 50.0, 5.0, 5.0]],
+            (100, 100),
+        );
+        assert_eq!(r.len(), 2);
+        assert!(r.contains(&(0, 0, 15, 15)));
+    }
+
     #[test]
     fn swapping_the_order_of_two_boxes_redraws_them() {
         let o = Overlay::default();
@@ -687,8 +735,56 @@ mod tests {
     }
 
     #[test]
+    fn leaving_frees_every_image_even_the_hidden_ones() {
+        let o = Overlay::default();
+        let doc = parse("pliego 1\nbox a 20 20 60 60\n").unwrap();
+        let mut tiles = Tiles::default();
+        let mut r = Renderer::default();
+        let mut out = Vec::new();
+        tiles.frame(&frame(&doc, at(0.0, 0.0), &o), &mut r, &mut out);
+        tiles.frame(&frame(&doc, at(3000.0, 0.0), &o), &mut r, &mut out);
+        let ids: Vec<u32> = tiles.tiles.values().map(|t| t.id).collect();
+        let text = String::from_utf8_lossy(&crate::kitty::clear()).to_string();
+        for id in ids {
+            assert!(
+                (FIRST_ID..UI_ID).contains(&id),
+                "el id {id} cae en el rango que se borra al salir: {text}"
+            );
+        }
+        assert!(text.contains(&format!("d=R,x={FIRST_ID},y={}", UI_ID - 1)));
+        assert!(text.contains(&format!("d=R,x={UI_ID}")));
+    }
+
+    #[test]
     fn a_cell_size_with_padding_is_snapped_to_whole_pixels() {
         assert_eq!(cell_size((970, 600), (120, 30)), (8.0, 20.0));
         assert_eq!(cell_size((960, 600), (120, 30)), (8.0, 20.0));
+    }
+
+    #[test]
+    fn a_piece_drawn_alone_looks_like_the_same_spot_of_the_whole_screen() {
+        let mut glyphs = Glyphs::ui();
+        let mut state = ui();
+        state.menu = true;
+        state.toast = Some(crate::ui::Toast {
+            text: "exportado".into(),
+            error: false,
+        });
+        let mut whole = Pixmap::new(1000, 600).unwrap();
+        ui::draw(&mut whole, &state, &mut glyphs);
+        for (x0, y0, x1, y1) in merged(ui::regions(&state, &glyphs), (1000, 600)) {
+            let mut part = Pixmap::new(x1 - x0, y1 - y0).unwrap();
+            ui::draw_part(&mut part, &state, &mut glyphs, (x0 as f32, y0 as f32));
+            let mut off = 0;
+            for y in 0..part.height() {
+                for x in 0..part.width() {
+                    let (a, b) = (part.pixel(x, y).unwrap(), whole.pixel(x0 + x, y0 + y).unwrap());
+                    if a.red().abs_diff(b.red()).max(a.alpha().abs_diff(b.alpha())) > 2 {
+                        off += 1;
+                    }
+                }
+            }
+            assert!(off < 20, "pieza {:?}: {off} píxeles distintos", (x0, y0, x1, y1));
+        }
     }
 }
