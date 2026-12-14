@@ -129,6 +129,7 @@ impl Editor {
         let start = doc.clone();
         let under = hit(doc, x, y, tol).map(|i| doc.items[i].id.clone());
         let gesture = match self.tool {
+            Tool::Hand => return out,
             Tool::Select => {
                 if double && let Some(id) = &under {
                     self.selected = vec![id.clone()];
@@ -768,6 +769,7 @@ fn fresh_id(doc: &Doc, prefix: &str, taken: &[String]) -> String {
 /// Herramienta de cada tecla, con los números de Excalidraw. El marco solo se elige en la barra.
 fn tool_for(c: char) -> Option<Tool> {
     Some(match c {
+        'h' | 'H' => Tool::Hand,
         '1' => Tool::Select,
         '2' => Tool::Box,
         '3' => Tool::Diamond,
