@@ -272,7 +272,12 @@ impl Editor {
     /// Teclas del editor. `None` si la tecla no es suya.
     pub fn key(&mut self, doc: &mut Doc, key: KeyEvent) -> Option<Outcome> {
         let ctrl = primary(key.modifiers, self.mac);
+        let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         Some(match key.code {
+            KeyCode::Char('z') if ctrl && shift => self.redo(doc),
+            KeyCode::Char('Z') if ctrl => self.redo(doc),
+            KeyCode::Char('z') if ctrl => self.undo(doc),
+            KeyCode::Char('y') if ctrl => self.redo(doc),
             KeyCode::Char('a') if ctrl => {
                 self.selected = doc.items.iter().map(|i| i.id.clone()).collect();
                 Outcome::Redraw
@@ -295,6 +300,24 @@ impl Editor {
             }
             _ => return None,
         })
+    }
+
+    pub fn undo(&mut self, doc: &mut Doc) -> Outcome {
+        let Some(change) = self.undo.pop() else {
+            return Outcome::Nothing;
+        };
+        self.redo.push(apply(doc, &change));
+        self.selected.retain(|id| find(doc, id).is_some());
+        Outcome::Commit(change)
+    }
+
+    pub fn redo(&mut self, doc: &mut Doc) -> Outcome {
+        let Some(change) = self.redo.pop() else {
+            return Outcome::Nothing;
+        };
+        self.undo.push(apply(doc, &change));
+        self.selected.retain(|id| find(doc, id).is_some());
+        Outcome::Commit(change)
     }
 
     fn commit(&mut self, doc: &mut Doc, change: Change) -> Outcome {
@@ -632,6 +655,22 @@ mod tests {
     }
 
     #[test]
+    fn moving_a_shape_keeps_its_arrows_bound_and_undo_restores_the_text() {
+        let mut doc = parse(BOARD).unwrap();
+        let mut ed = Editor::default();
+        let Outcome::Commit(change) = drag(&mut ed, &mut doc, (50.0, 25.0), (60.0, 125.0)) else {
+            panic!("debía guardar");
+        };
+        assert_eq!(change.put.len(), 1, "solo cambia la caja");
+        assert!(write(&doc).unwrap().contains("box a 10 100 100 50"));
+        assert!(write(&doc).unwrap().contains("arrow a1 a -> b"));
+        assert!(matches!(ed.undo(&mut doc), Outcome::Commit(_)));
+        assert_eq!(write(&doc).unwrap(), BOARD);
+        assert!(matches!(ed.redo(&mut doc), Outcome::Commit(_)));
+        assert!(write(&doc).unwrap().contains("box a 10 100 100 50"));
+    }
+
+    #[test]
     fn a_board_reloaded_during_a_drag_keeps_the_new_items() {
         let mut doc = parse(BOARD).unwrap();
         let mut ed = Editor::default();
@@ -657,6 +696,24 @@ mod tests {
         };
         drag(&mut ed, &mut doc, (50.0, 25.0), (350.0, 25.0));
         assert!(write(&doc).unwrap().contains("arrow a1 a -> b"));
+    }
+
+    #[test]
+    fn delete_removes_the_selection_and_undo_brings_it_back() {
+        let mut doc = parse(BOARD).unwrap();
+        let mut ed = Editor {
+            selected: vec!["b".into()],
+            ..Editor::default()
+        };
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        assert!(matches!(
+            ed.key(&mut doc, key(KeyCode::Delete)),
+            Some(Outcome::Commit(_))
+        ));
+        assert!(doc.items.iter().all(|i| i.id != "b"));
+        ed.key(&mut doc, KeyEvent::new(KeyCode::Char('z'), KeyModifiers::CONTROL));
+        assert!(doc.items.iter().any(|i| i.id == "b"));
+        assert!(parse(&write(&doc).unwrap()).is_ok());
     }
 
     #[test]
