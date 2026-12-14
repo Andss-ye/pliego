@@ -8,7 +8,7 @@ mod shapes;
 use std::collections::HashMap;
 
 use pliego_core::{Color, Doc, Item, Palette, Size};
-use tiny_skia::{Paint, Path, Pixmap, Stroke, StrokeDash, Transform};
+use tiny_skia::{FillRule, Paint, Path, Pixmap, Stroke, StrokeDash, Transform};
 
 pub use shapes::{bounds, ends};
 
@@ -24,6 +24,7 @@ pub const PAPER: u32 = 0xfbfaf7;
 
 /// Una operación de pintura en coordenadas del mundo.
 enum Op {
+    Fill(Path, u32, u8),
     Stroke(Path, f32, u32, Option<Vec<f32>>),
 }
 
@@ -93,6 +94,10 @@ fn paint(pixmap: &mut Pixmap, op: &Op, ts: Transform) {
         ..Paint::default()
     };
     match op {
+        Op::Fill(path, color, alpha) => {
+            paint.set_color(rgb(*color, *alpha));
+            pixmap.fill_path(path, &paint, FillRule::Winding, ts, None);
+        }
         Op::Stroke(path, width, color, dash) => {
             paint.set_color(rgb(*color, 255));
             let stroke = Stroke {

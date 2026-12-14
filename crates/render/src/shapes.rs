@@ -1,6 +1,9 @@
 //! Geometría de cada elemento: contornos, rellenos y puntas de flecha en coordenadas del mundo.
 
-use pliego_core::{Dash, Doc, End, Head, Item, RectKind, Shape};
+use pliego_core::{Dash, Doc, End, Head, Item, RectKind, Shape, Style};
+use roughr::core::{FillStyle, OpSetType, OpType, OptionsBuilder};
+use roughr::generator::Generator;
+use roughr::{Point2D, Srgba};
 use tiny_skia::{Path, PathBuilder, Transform};
 
 use crate::{Op, color, stroke_width};
@@ -85,6 +88,7 @@ fn clip(p: Pt, toward: Pt, shape: Option<(RectKind, f32, f32)>) -> Pt {
 
 pub fn build(doc: &Doc, item: &Item) -> Vec<Op> {
     let look = &item.look;
+    let style = look.style.unwrap_or(doc.style);
     let width = stroke_width(look.size);
     let ink = color(look.color);
     let dash = match look.dash {
@@ -92,6 +96,7 @@ pub fn build(doc: &Doc, item: &Item) -> Vec<Op> {
         Dash::Dashed => Some(vec![width * 4.0, width * 3.0]),
         Dash::Dotted => Some(vec![0.01, width * 2.5]),
     };
+    let seed = seed(&item.id);
     let mut ops = Vec::new();
     match &item.shape {
         Shape::Rect {
@@ -114,7 +119,17 @@ pub fn build(doc: &Doc, item: &Item) -> Vec<Op> {
                 ],
                 _ => rect(*x, *y, *w, *h),
             };
-            ops.extend(outline_ops(&outline, true, width, ink, dash));
+            ops.extend(outline_ops(
+                style,
+                &outline,
+                true,
+                *kind == RectKind::Ellipse,
+                seed,
+                look.rough,
+                width,
+                ink,
+                dash,
+            ));
             if look.angle != 0.0 {
                 let ts = Transform::from_rotate_at(look.angle, x + w / 2.0, y + h / 2.0);
                 ops = ops.into_iter().filter_map(|op| rotate(op, ts)).collect();
@@ -122,11 +137,23 @@ pub fn build(doc: &Doc, item: &Item) -> Vec<Op> {
         }
         Shape::Text { .. } => {}
         Shape::Path { points, .. } => {
-            ops.extend(outline_ops(points, false, width, ink, dash));
+            ops.extend(outline_ops(
+                style, points, false, false, seed, look.rough, width, ink, dash,
+            ));
         }
         Shape::Arrow { .. } => {
             let Some((a, b)) = ends(doc, item) else { return ops };
-            ops.extend(outline_ops(&[a, b], false, width, ink, dash));
+            ops.extend(outline_ops(
+                style,
+                &[a, b],
+                false,
+                false,
+                seed,
+                look.rough,
+                width,
+                ink,
+                dash,
+            ));
             let head = |tip: Pt, from: Pt| {
                 let ang = (tip.1 - from.1).atan2(tip.0 - from.0);
                 let len = (10.0 + width * 3.0).min((tip.0 - from.0).hypot(tip.1 - from.1) / 2.0);
@@ -141,15 +168,107 @@ pub fn build(doc: &Doc, item: &Item) -> Vec<Op> {
                 heads.push(head(a, b));
             }
             for h in heads {
-                ops.extend(outline_ops(&h, false, width, ink, None));
+                ops.extend(outline_ops(
+                    style,
+                    &h,
+                    false,
+                    false,
+                    seed ^ 0x5bd1,
+                    look.rough,
+                    width,
+                    ink,
+                    None,
+                ));
             }
         }
     }
     ops
 }
 
-fn outline_ops(pts: &[Pt], closed: bool, width: f32, ink: u32, dash: Option<Vec<f32>>) -> Vec<Op> {
-    vec![Op::Stroke(polygon(pts, closed), width, ink, dash)]
+#[allow(clippy::too_many_arguments)]
+fn outline_ops(
+    style: Style,
+    pts: &[Pt],
+    closed: bool,
+    smooth: bool,
+    seed: u64,
+    rough_level: u8,
+    width: f32,
+    ink: u32,
+    dash: Option<Vec<f32>>,
+) -> Vec<Op> {
+    match (style, &dash) {
+        (Style::Sketch, _) => rough(pts, smooth, seed, rough_level, width, Some((ink, dash)), None, closed),
+        _ => vec![Op::Stroke(polygon(pts, closed), width, ink, dash)],
+    }
+}
+
+/// Trazo de boceto con roughr: contorno y, si se pide, relleno rayado.
+#[allow(clippy::too_many_arguments)]
+fn rough(
+    pts: &[Pt],
+    smooth: bool,
+    seed: u64,
+    level: u8,
+    width: f32,
+    stroke: Option<(u32, Option<Vec<f32>>)>,
+    fill: Option<(u32, FillStyle)>,
+    closed: bool,
+) -> Vec<Op> {
+    let mut builder = OptionsBuilder::default();
+    builder
+        .seed(seed)
+        .roughness(level as f32 * 0.9 + 0.3)
+        .stroke_width(width)
+        .fill_weight(width * 0.6)
+        .hachure_gap(width * 4.0);
+    if let Some((c, fs)) = fill {
+        builder.fill(srgba(c)).fill_style(fs);
+    }
+    let options = builder.build().ok();
+    let generator = Generator::default();
+    let points: Vec<Point2D<f32>> = pts.iter().map(|p| Point2D::new(p.0, p.1)).collect();
+    let drawable = if smooth {
+        let (x0, y0, x1, y1) = pts.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, p| {
+            (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1))
+        });
+        generator.ellipse((x0 + x1) / 2.0, (y0 + y1) / 2.0, x1 - x0, y1 - y0, &options)
+    } else if closed {
+        generator.polygon(&points, &options)
+    } else {
+        generator.linear_path(&points, false, &options)
+    };
+    let mut ops = Vec::new();
+    for set in &drawable.sets {
+        let mut pb = PathBuilder::new();
+        for op in &set.ops {
+            let d = &op.data;
+            match op.op {
+                OpType::Move => pb.move_to(d[0], d[1]),
+                OpType::LineTo => pb.line_to(d[0], d[1]),
+                OpType::BCurveTo => pb.cubic_to(d[0], d[1], d[2], d[3], d[4], d[5]),
+            }
+        }
+        let Some(path) = pb.finish() else { continue };
+        match set.op_set_type {
+            OpSetType::Path => {
+                if let Some((c, dash)) = &stroke {
+                    ops.push(Op::Stroke(path, width, *c, dash.clone()));
+                }
+            }
+            OpSetType::FillPath => {
+                if let Some((c, _)) = fill {
+                    ops.push(Op::Fill(path, c, 255));
+                }
+            }
+            OpSetType::FillSketch => {
+                if let Some((c, _)) = fill {
+                    ops.push(Op::Stroke(path, width * 0.6, c, None));
+                }
+            }
+        }
+    }
+    ops
 }
 
 fn rect(x: f32, y: f32, w: f32, h: f32) -> Vec<Pt> {
@@ -184,8 +303,24 @@ fn polygon(pts: &[Pt], closed: bool) -> Path {
 
 fn rotate(op: Op, ts: Transform) -> Option<Op> {
     Some(match op {
+        Op::Fill(p, c, a) => Op::Fill(p.transform(ts)?, c, a),
         Op::Stroke(p, w, c, d) => Op::Stroke(p.transform(ts)?, w, c, d),
     })
+}
+
+fn srgba(c: u32) -> Srgba {
+    Srgba::new(
+        ((c >> 16) & 255) as f32 / 255.0,
+        ((c >> 8) & 255) as f32 / 255.0,
+        (c & 255) as f32 / 255.0,
+        1.0,
+    )
+}
+
+/// Semilla estable por id (FNV-1a): el mismo elemento siempre tiembla igual.
+fn seed(id: &str) -> u64 {
+    id.bytes()
+        .fold(0xcbf29ce484222325, |h, b| (h ^ b as u64).wrapping_mul(0x100000001b3))
 }
 
 #[cfg(test)]
