@@ -3,3 +3,6 @@ name = "pliego-core"
 edition.workspace = true
 license.workspace = true
 version.workspace = true
+
+[dependencies]
+serde_json = "1"

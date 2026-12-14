@@ -1,5 +1,7 @@
 //! Modelo del tablero y formato `.pliego`.
 
+pub mod excalidraw;
+
 mod edit;
 mod format;
 mod layout;
