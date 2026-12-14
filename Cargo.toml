@@ -5,6 +5,7 @@ members = ["crates/*"]
 [workspace.package]
 edition = "2024"
 license = "MIT"
+repository = "https://github.com/Andss-ye/pliego"
 version = "0.0.0"
 
 [profile.release]
@@ -13,3 +14,7 @@ lto = "fat"
 codegen-units = 1
 panic = "abort"
 strip = true
+
+# Perfil de los binarios publicados: el mismo que release.
+[profile.dist]
+inherits = "release"
