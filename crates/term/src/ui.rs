@@ -4,6 +4,11 @@
 
 use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tool {
+    Select,
+}
+
 /// Marcas sobre el tablero, en píxeles de pantalla.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Overlay {
