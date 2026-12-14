@@ -9,6 +9,7 @@ use pliego_render::{Renderer, View, bounds, fingerprint};
 use tiny_skia::Pixmap;
 
 use crate::kitty::{self, Place};
+use crate::ui::{self, Overlay};
 
 /// Lado de un mosaico en píxeles.
 pub const TILE: u32 = 256;
@@ -35,6 +36,9 @@ struct Tile {
 pub struct Frame<'a> {
     pub doc: &'a Doc,
     pub view: View,
+    /// Marcas de selección, en píxeles de pantalla.
+    pub overlay: &'a Overlay,
+    pub scale: f32,
     /// Tamaño de la pantalla en píxeles y de una celda.
     pub screen: (u32, u32),
     pub cell: (f32, f32),
@@ -43,6 +47,8 @@ pub struct Frame<'a> {
 pub struct Tiles {
     zoom: f32,
     seen: HashMap<String, Seen>,
+    /// Marcas del cuadro anterior, en píxeles del plano (el tablero por el zoom).
+    overlay: Vec<Rect>,
     tiles: HashMap<(i64, i64), Tile>,
     spare: Vec<u32>,
     next_id: u32,
@@ -55,6 +61,7 @@ impl Default for Tiles {
         Tiles {
             zoom: 0.0,
             seen: HashMap::new(),
+            overlay: Vec::new(),
             tiles: HashMap::new(),
             spare: Vec::new(),
             next_id: FIRST_ID,
@@ -78,8 +85,17 @@ impl Tiles {
             self.tiles.clear();
             self.zoom = z;
         }
-        let dirty: Vec<Rect> = self.changes(f.doc).into_iter().map(|r| scaled(r, z)).collect();
+        let mut dirty: Vec<Rect> = self.changes(f.doc).into_iter().map(|r| scaled(r, z)).collect();
         let shift = (f.view.x * z, f.view.y * z);
+        let marks: Vec<Rect> = marks(f.overlay, 10.0 * f.scale)
+            .into_iter()
+            .map(|r| (r.0 + shift.0, r.1 + shift.1, r.2 + shift.0, r.3 + shift.1))
+            .collect();
+        if marks != self.overlay {
+            dirty.append(&mut self.overlay);
+            dirty.extend(marks.iter().copied());
+            self.overlay = marks;
+        }
         for (&key, tile) in &mut self.tiles {
             if tile.fresh && dirty.iter().any(|r| touches(key, *r)) {
                 tile.fresh = false;
@@ -162,8 +178,8 @@ impl Tiles {
         dirty
     }
 
-    /// Dibuja el mosaico `key` en el búfer.
-    fn draw(&mut self, f: &Frame, renderer: &mut Renderer, key: (i64, i64), _shift: (f32, f32)) {
+    /// Dibuja el mosaico `key` con sus marcas en el búfer.
+    fn draw(&mut self, f: &Frame, renderer: &mut Renderer, key: (i64, i64), shift: (f32, f32)) {
         let (ox, oy) = ((key.0 * TILE as i64) as f32, (key.1 * TILE as i64) as f32);
         let z = f.view.zoom;
         renderer.render(
@@ -175,6 +191,7 @@ impl Tiles {
                 zoom: z,
             },
         );
+        ui::draw_overlay(&mut self.buf, &moved(f.overlay, shift.0 - ox, shift.1 - oy), f.scale);
     }
 }
 
@@ -187,6 +204,27 @@ fn touches(key: (i64, i64), r: Rect) -> bool {
     let t = TILE as f32;
     let (x0, y0) = (key.0 as f32 * t, key.1 as f32 * t);
     r.0 < x0 + t && r.2 > x0 && r.1 < y0 + t && r.3 > y0
+}
+
+/// Rectángulos de pantalla que ocupan las marcas, con `pad` de borde.
+fn marks(o: &Overlay, pad: f32) -> Vec<Rect> {
+    let fix = |(a, b, c, d): Rect| (a.min(c) - pad, b.min(d) - pad, a.max(c) + pad, b.max(d) + pad);
+    let mut out: Vec<Rect> = o.selected.iter().copied().map(fix).collect();
+    out.extend(o.handles.iter().map(|&(x, y)| fix((x, y, x, y))));
+    out.extend(o.marquee.map(fix));
+    out.extend(o.hover.map(fix));
+    out
+}
+
+/// Las marcas corridas `dx`, `dy` píxeles.
+fn moved(o: &Overlay, dx: f32, dy: f32) -> Overlay {
+    let r = |(a, b, c, d): Rect| (a + dx, b + dy, c + dx, d + dy);
+    Overlay {
+        selected: o.selected.iter().copied().map(r).collect(),
+        handles: o.handles.iter().map(|&(x, y)| (x + dx, y + dy)).collect(),
+        marquee: o.marquee.map(r),
+        hover: o.hover.map(r),
+    }
 }
 
 /// Tamaño de una celda en píxeles enteros: algunas terminales suman su borde a los píxeles de la
@@ -235,13 +273,19 @@ mod tests {
     use super::*;
     use pliego_core::parse;
 
-    fn frame(doc: &Doc, view: View) -> Frame<'_> {
+    fn frame<'a>(doc: &'a Doc, view: View, overlay: &'a Overlay) -> Frame<'a> {
         Frame {
             doc,
             view,
+            overlay,
+            scale: 1.0,
             screen: (1000, 600),
             cell: (10.0, 20.0),
         }
+    }
+
+    fn at(x: f32, y: f32) -> View {
+        View { x, y, zoom: 1.0 }
     }
 
     #[test]
@@ -258,9 +302,10 @@ mod tests {
             Renderer::default().render(&doc, &mut whole, view);
             let mut tiles = Tiles::default();
             let mut renderer = Renderer::default();
+            let o = Overlay::default();
             let f = Frame {
                 screen: (w, h),
-                ..frame(&doc, view)
+                ..frame(&doc, view, &o)
             };
             let (mut off, mut worst) = (0, 0);
             for j in 0..2i64 {
@@ -290,6 +335,33 @@ mod tests {
                 "zoom {zoom}: {off} píxeles distintos, el peor por {worst}"
             );
         }
+    }
+
+    #[test]
+    fn the_selection_marks_redraw_their_tiles() {
+        let doc = parse("pliego 1\nbox a 20 20 60 60\n").unwrap();
+        let mut tiles = Tiles::default();
+        let mut r = Renderer::default();
+        let mut out = Vec::new();
+        tiles.frame(&frame(&doc, at(0.0, 0.0), &Overlay::default()), &mut r, &mut out);
+        let o = Overlay {
+            selected: vec![(20.0, 20.0, 80.0, 80.0)],
+            ..Overlay::default()
+        };
+        assert_eq!(
+            tiles.frame(&frame(&doc, at(0.0, 0.0), &o), &mut r, &mut out),
+            vec![(0, 0)]
+        );
+        // Con la vista corrida, la misma selección en pantalla es otra zona del tablero.
+        let o2 = Overlay {
+            selected: vec![(20.0, 20.0, 80.0, 80.0)],
+            ..Overlay::default()
+        };
+        assert!(
+            tiles
+                .frame(&frame(&doc, at(0.0, 0.0), &o2), &mut r, &mut out)
+                .is_empty()
+        );
     }
 
     #[test]

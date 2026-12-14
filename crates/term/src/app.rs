@@ -366,6 +366,8 @@ impl App {
         let frame = tiles::Frame {
             doc: &doc,
             view: self.view,
+            overlay: &overlay,
+            scale,
             screen,
             cell: self.cell,
         };
