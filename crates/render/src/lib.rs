@@ -119,7 +119,7 @@ struct Label<'a> {
 fn label_spec<'a>(doc: &Doc, item: &'a Item) -> Option<Label<'a>> {
     let text = item.label.as_deref()?;
     let size = font_size(item.look.size);
-    let color = color(item.look.color);
+    let color = label_color_of(doc, item).0;
     let plain = |x: f32, y: f32, size: f32, color: u32, at: (f32, f32)| Label {
         text,
         x,
@@ -211,6 +211,66 @@ fn tint(color: u32, amount: f32) -> u32 {
         ((c + (255.0 - c) * amount) as u32) << shift
     };
     mix(16) | mix(8) | mix(0)
+}
+
+/// Luminancia relativa de WCAG 2.2.
+fn luminance(rgb: u32) -> f32 {
+    let lin = |shift: u32| {
+        let c = ((rgb >> shift) & 255) as f32 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * lin(16) + 0.7152 * lin(8) + 0.0722 * lin(0)
+}
+
+/// Contraste de WCAG 2.2 entre dos colores, de 1 a 21.
+pub fn contrast(a: u32, b: u32) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    (la.max(lb) + 0.05) / (la.min(lb) + 0.05)
+}
+
+/// Color del texto de una figura y el fondo sobre el que se lee.
+/// Sin `text=`, el trazo si se lee (AA, 4,5:1); si no, un tono oscuro del mismo color;
+/// si tampoco, casi negro o blanco, el que más contraste dé.
+pub fn label_color_of(doc: &Doc, item: &Item) -> (u32, u32) {
+    let note = matches!(
+        item.shape,
+        Shape::Rect {
+            kind: RectKind::Note,
+            ..
+        }
+    );
+    let sketch = item.look.style.unwrap_or(doc.style) == pliego_core::Style::Sketch;
+    let back = match item.look.fill {
+        _ if note => fill_color(item),
+        Fill::None => PAPER,
+        Fill::Hachure | Fill::Cross if sketch => PAPER,
+        _ if !matches!(item.shape, Shape::Rect { .. }) => PAPER,
+        _ => fill_color(item),
+    };
+    if let Some(text) = item.look.text {
+        return (color(text), back);
+    }
+    let stroke = color(item.look.color);
+    let shade = |amount: f32| {
+        let mix = |shift: u32| (((stroke >> shift) & 255) as f32 * (1.0 - amount)) as u32;
+        (mix(16) << 16) | (mix(8) << 8) | mix(0)
+    };
+    let text = [0.0, 0.35, 0.55, 0.7]
+        .into_iter()
+        .map(shade)
+        .find(|c| contrast(*c, back) >= 4.5)
+        .unwrap_or_else(|| {
+            if contrast(0x1e1e1e, back) >= contrast(0xffffff, back) {
+                0x1e1e1e
+            } else {
+                0xffffff
+            }
+        });
+    (text, back)
 }
 
 fn fill_color(item: &Item) -> u32 {
