@@ -275,6 +275,10 @@ impl App {
                     text: e.clone(),
                     error: true,
                 }),
+                _ if self.editor.label_mode.is_some() => Some(ui::Toast {
+                    text: "arrastra el texto a su lugar".into(),
+                    error: false,
+                }),
                 _ => None,
             },
             prompt: self.prompt.clone(),
@@ -338,9 +342,10 @@ impl App {
             return if self.wants_to_quit() { None } else { Some(true) };
         }
         self.quit_armed = false;
-        if key.code == KeyCode::Esc && (self.menu || self.context.is_some()) {
+        if key.code == KeyCode::Esc && (self.menu || self.context.is_some() || self.editor.label_mode.is_some()) {
             self.menu = false;
             self.context = None;
+            self.editor.label_mode = None;
             return Some(true);
         }
         if self.editor.editing.is_some() {
@@ -492,6 +497,15 @@ impl App {
                     self.editor.selected = vec![id];
                 }
                 let mut items = Vec::new();
+                if let [only] = self.editor.selected.as_slice()
+                    && self
+                        .doc
+                        .items
+                        .iter()
+                        .any(|i| &i.id == only && pliego_render::label_box(i).is_some())
+                {
+                    items.push(Command::MoveLabel);
+                }
                 items.extend([Command::CopyPng, Command::CopySvg, Command::Duplicate, Command::Delete]);
                 self.context = Some(ui::Context { x: px, y: py, items });
                 true
@@ -581,6 +595,7 @@ impl App {
                 None => self.notify("para hablar con el agente, abre con «pliego open» desde su panel"),
             },
             Command::Quit => self.wants_quit = self.wants_to_quit(),
+            Command::MoveLabel => self.editor.label_mode = self.editor.selected.first().cloned(),
             Command::Duplicate => {
                 let outcome = self.editor.duplicate(&mut self.doc);
                 self.handle(outcome);
@@ -612,6 +627,9 @@ impl App {
             } else {
                 "default"
             };
+        }
+        if self.editor.label_mode.is_some() {
+            return "move";
         }
         match self.editor.tool {
             Tool::Hand => "grab",
@@ -959,6 +977,22 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_offers_no_move_text() {
+        let mut app = app();
+        app.size = (100, 40);
+        app.view = View {
+            x: 0.0,
+            y: 0.0,
+            zoom: 1.0,
+        };
+        app.doc = parse("pliego 1\nframe f \"Backend\" 0 0 400 300\n").unwrap();
+        app.mouse(MouseEventKind::Down(MouseButton::Right), 1, 150, KeyModifiers::NONE);
+        let items = app.context.as_ref().map(|c| c.items.clone()).unwrap_or_default();
+        assert!(!items.is_empty(), "se abre el menú");
+        assert!(!items.contains(&Command::MoveLabel), "{items:?}");
+    }
+
+    #[test]
     fn on_linux_super_does_nothing_and_ctrl_is_the_main_key() {
         let mut app = app();
         app.editor.mac = false;
@@ -1041,6 +1075,25 @@ mod tests {
         let toast = app.ui_state().toast.unwrap();
         assert!(toast.error && toast.text.contains("línea 3"));
         assert!(app.deadline().is_none());
+    }
+
+    #[test]
+    fn right_click_on_a_shape_offers_its_actions() {
+        let mut app = app();
+        app.editor.tool = Tool::Select;
+        app.doc = parse("pliego 1\nbox a \"API\" 0 0 100 50\n").unwrap();
+        app.view = View {
+            x: 0.0,
+            y: 0.0,
+            zoom: 1.0,
+        };
+        app.mouse(MouseEventKind::Down(MouseButton::Right), 50, 25, KeyModifiers::NONE);
+        let context = app.ui_state().context.expect("se abre el menú");
+        assert_eq!(context.items[0], Command::MoveLabel);
+        assert!(context.items.contains(&Command::CopySvg));
+        assert_eq!(app.editor.selected, vec!["a".to_string()]);
+        press(&mut app, KeyCode::Esc);
+        assert!(app.ui_state().context.is_none());
     }
 
     #[test]

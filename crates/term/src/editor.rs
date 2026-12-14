@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use pliego_core::{Change, Doc, End, Item, Look, PathKind, RectKind, Shape, apply};
-use pliego_render::{extent, hit, hit_except};
+use pliego_render::{extent, hit, hit_except, label_align, label_box};
 
 use crate::ui::{Panel, Tool, UiAction};
 
@@ -36,11 +36,28 @@ enum Corner {
 }
 
 enum Gesture {
-    Move { from: (f32, f32), ids: Vec<String> },
-    Resize { id: String, corner: Corner },
-    Create { id: String, from: (f32, f32) },
-    Marquee { from: (f32, f32), to: (f32, f32) },
+    Move {
+        from: (f32, f32),
+        ids: Vec<String>,
+    },
+    Resize {
+        id: String,
+        corner: Corner,
+    },
+    Create {
+        id: String,
+        from: (f32, f32),
+    },
+    Marquee {
+        from: (f32, f32),
+        to: (f32, f32),
+    },
     Erase,
+    /// `grab` es dónde, dentro del recuadro del texto, está el puntero: el texto no salta al cursor.
+    Label {
+        id: String,
+        grab: (f32, f32),
+    },
 }
 
 pub struct Editor {
@@ -50,6 +67,8 @@ pub struct Editor {
     pub look: Look,
     pub editing: Option<Editing>,
     pub hover: Option<String>,
+    /// «Mover texto»: el próximo arrastre lleva la etiqueta de esta figura.
+    pub label_mode: Option<String>,
     gesture: Option<(Gesture, Doc)>,
     undo: Vec<Change>,
     redo: Vec<Change>,
@@ -69,6 +88,7 @@ impl Default for Editor {
             look: Look::default(),
             editing: None,
             hover: None,
+            label_mode: None,
             gesture: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -129,6 +149,21 @@ impl Editor {
             .is_some_and(|(t, lx, ly)| now.duration_since(t) < DOUBLE_CLICK && (lx - x).hypot(ly - y) <= tol);
         self.last_down = Some((now, x, y));
         let start = doc.clone();
+        if let Some(id) = self.label_mode.take()
+            && find(doc, &id).is_some_and(|i| matches!(i.shape, Shape::Rect { .. }))
+        {
+            // Sin el puntero sobre el texto, este se centra en él.
+            let grab = grab_in_label(doc, &id, x, y)
+                .or_else(|| {
+                    find(doc, &id)
+                        .and_then(label_box)
+                        .map(|b| ((b.2 - b.0) / 2.0, (b.3 - b.1) / 2.0))
+                })
+                .unwrap_or_default();
+            set_align(doc, &id, x, y, grab);
+            self.gesture = Some((Gesture::Label { id, grab }, start));
+            return merge(out, Outcome::Redraw);
+        }
         let under = hit(doc, x, y, tol).map(|i| doc.items[i].id.clone());
         let gesture = match self.tool {
             Tool::Hand => return out,
@@ -141,6 +176,8 @@ impl Editor {
                 if let Some(corner) = self.corner_at(doc, x, y, tol) {
                     let id = self.selected[0].clone();
                     Gesture::Resize { id, corner }
+                } else if let Some((id, grab)) = self.label_under(doc, x, y) {
+                    Gesture::Label { id, grab }
                 } else if let Some(id) = under {
                     if shift {
                         toggle(&mut self.selected, &id);
@@ -212,6 +249,10 @@ impl Editor {
                     set_rect(now, rect(fixed, (x, y)));
                 }
             }
+            Gesture::Label { id, grab } => {
+                let (id, grab) = (id.clone(), *grab);
+                set_align(doc, &id, x, y, grab);
+            }
             Gesture::Create { id, from } => {
                 let from = *from;
                 let target = hit_except(doc, x, y, tol, id)
@@ -249,7 +290,7 @@ impl Editor {
         };
         let touched: Vec<String> = match gesture {
             Gesture::Move { ids, .. } => ids,
-            Gesture::Resize { id, .. } => vec![id],
+            Gesture::Resize { id, .. } | Gesture::Label { id, .. } => vec![id],
             Gesture::Create { id, .. } => {
                 self.finish_create(doc, &id);
                 // El lápiz sigue activo para el próximo trazo, como en Excalidraw.
@@ -298,6 +339,18 @@ impl Editor {
         let mut before = start;
         self.push_undo(apply(&mut before, &change));
         Outcome::Commit(change)
+    }
+
+    /// Figura seleccionada (la única) cuyo texto está bajo (x, y), y dónde del texto se agarra.
+    fn label_under(&self, doc: &Doc, x: f32, y: f32) -> Option<(String, (f32, f32))> {
+        let [id] = self.selected.as_slice() else {
+            return None;
+        };
+        // Un texto que llena la figura no tiene adónde ir: agarrarlo mueve la figura.
+        if !pliego_render::label_movable(find(doc, id)?) {
+            return None;
+        }
+        Some((id.clone(), grab_in_label(doc, id, x, y)?))
     }
 
     /// Marca la figura bajo el mouse; devuelve si cambió.
@@ -884,6 +937,22 @@ fn set_look(look: &mut Look, action: UiAction) {
     }
 }
 
+/// Dónde del recuadro del texto de `id` cae (x, y), o `None` si queda fuera de él.
+fn grab_in_label(doc: &Doc, id: &str, x: f32, y: f32) -> Option<(f32, f32)> {
+    let (x0, y0, x1, y1) = label_box(find(doc, id)?)?;
+    ((x0..=x1).contains(&x) && (y0..=y1).contains(&y)).then_some((x - x0, y - y0))
+}
+
+/// Mueve el texto de `id` para que el punto `grab` de su recuadro quede bajo (x, y), dentro de la figura.
+fn set_align(doc: &mut Doc, id: &str, x: f32, y: f32, grab: (f32, f32)) {
+    let Some(item) = doc.items.iter_mut().find(|i| i.id == id) else {
+        return;
+    };
+    if let Some(align) = label_align(item, x - grab.0, y - grab.1) {
+        item.look.align = align;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1181,6 +1250,107 @@ mod tests {
         assert_eq!(ed.tool, Tool::Select);
     }
 
+    const LABELLED: &str = "pliego 1\nbox a \"API\" 0 0 300 150\n";
+
+    fn label_x0(doc: &Doc) -> (f32, f32) {
+        let b = pliego_render::label_box(&doc.items[0]).unwrap();
+        (b.0, b.1)
+    }
+
+    #[test]
+    fn dragging_the_label_follows_the_pointer_pixel_by_pixel() {
+        let mut doc = parse(LABELLED).unwrap();
+        let mut ed = Editor {
+            selected: vec!["a".into()],
+            label_mode: Some("a".into()),
+            ..Editor::default()
+        };
+        let (x0, y0) = label_x0(&doc);
+        ed.down(&mut doc, 150.0, 75.0, 4.0, false, t0());
+        ed.drag(&mut doc, 150.0 + 37.0, 75.0 + 20.0, 4.0);
+        let (x1, y1) = label_x0(&doc);
+        assert!(
+            (x1 - x0 - 37.0).abs() < 0.01 && (y1 - y0 - 20.0).abs() < 0.01,
+            "{x0},{y0} -> {x1},{y1}"
+        );
+        let Outcome::Commit(change) = ed.up(&mut doc) else {
+            panic!("debía guardar")
+        };
+        assert_eq!(change.put.len(), 1);
+        assert!(ed.label_mode.is_none());
+        ed.undo(&mut doc);
+        assert_eq!(write(&doc).unwrap(), LABELLED);
+    }
+
+    #[test]
+    fn grabbing_the_label_does_not_make_it_jump_to_the_pointer() {
+        let mut doc = parse(LABELLED).unwrap();
+        let mut ed = Editor {
+            selected: vec!["a".into()],
+            ..Editor::default()
+        };
+        let (x0, y0) = label_x0(&doc);
+        // Se agarra por una esquina del texto, no por el centro.
+        ed.down(&mut doc, x0 + 2.0, y0 + 2.0, 4.0, false, t0());
+        ed.drag(&mut doc, x0 + 2.0 + 10.0, y0 + 2.0, 4.0);
+        let (x1, y1) = label_x0(&doc);
+        assert!((x1 - x0 - 10.0).abs() < 0.01 && (y1 - y0).abs() < 0.01);
+        ed.up(&mut doc);
+        assert!(write(&doc).unwrap().contains("align=0."));
+    }
+
+    #[test]
+    fn dragging_the_label_far_outside_keeps_it_inside_at_the_edge() {
+        let mut doc = parse(LABELLED).unwrap();
+        let mut ed = Editor {
+            selected: vec!["a".into()],
+            label_mode: Some("a".into()),
+            ..Editor::default()
+        };
+        ed.down(&mut doc, 150.0, 75.0, 4.0, false, t0());
+        ed.drag(&mut doc, 5000.0, -5000.0, 4.0);
+        ed.up(&mut doc);
+        let b = pliego_render::label_box(&doc.items[0]).unwrap();
+        assert!((b.2 - 288.0).abs() < 0.01 && (b.1 - 12.0).abs() < 0.01, "{b:?}");
+        assert!(write(&doc).unwrap().contains("align=top-right"));
+    }
+
+    #[test]
+    fn mouse_down_on_the_label_of_the_selected_shape_moves_the_label_not_the_shape() {
+        let mut doc = parse(LABELLED).unwrap();
+        let mut ed = Editor {
+            selected: vec!["a".into()],
+            ..Editor::default()
+        };
+        let (x0, y0) = label_x0(&doc);
+        drag(&mut ed, &mut doc, (x0 + 5.0, y0 + 5.0), (x0 + 5.0 + 30.0, y0 + 5.0));
+        assert!(
+            write(&doc)
+                .unwrap()
+                .starts_with("pliego 1\nbox a \"API\" 0 0 300 150 align=")
+        );
+    }
+
+    #[test]
+    fn mouse_down_on_the_shape_away_from_the_label_moves_the_shape() {
+        let mut doc = parse(LABELLED).unwrap();
+        let mut ed = Editor {
+            selected: vec!["a".into()],
+            ..Editor::default()
+        };
+        drag(&mut ed, &mut doc, (280.0, 140.0), (300.0, 140.0));
+        assert_eq!(write(&doc).unwrap(), "pliego 1\nbox a \"API\" 20 0 300 150\n");
+    }
+
+    #[test]
+    fn the_label_of_an_unselected_shape_is_not_grabbed() {
+        let mut doc = parse(LABELLED).unwrap();
+        let mut ed = Editor::default();
+        let (x0, y0) = label_x0(&doc);
+        drag(&mut ed, &mut doc, (x0 + 5.0, y0 + 5.0), (x0 + 35.0, y0 + 5.0));
+        assert_eq!(write(&doc).unwrap(), "pliego 1\nbox a \"API\" 30 0 300 150\n");
+    }
+
     #[test]
     fn styling_a_new_text_while_typing_saves_it_once() {
         let mut doc = parse("pliego 1\n").unwrap();
@@ -1226,5 +1396,22 @@ mod tests {
         ed.drag(&mut doc, 510.0, 500.0, 4.0);
         ed.up(&mut doc);
         assert!(write(&doc).unwrap().contains("box z"));
+    }
+
+    #[test]
+    fn grabbing_the_middle_of_a_small_labeled_box_moves_the_box() {
+        let mut doc = parse("pliego 1\nbox a \"Database\" 0 0 80 40\n").unwrap();
+        let mut ed = Editor {
+            selected: vec!["a".into()],
+            ..Default::default()
+        };
+        ed.down(&mut doc, 40.0, 20.0, 2.0, false, Instant::now());
+        ed.drag(&mut doc, 140.0, 20.0, 2.0);
+        ed.up(&mut doc);
+        assert!(
+            matches!(doc.items[0].shape, Shape::Rect { x, .. } if x == 100.0),
+            "{:?}",
+            doc.items[0].shape
+        );
     }
 }
