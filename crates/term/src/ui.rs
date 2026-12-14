@@ -88,6 +88,10 @@ pub enum Command {
     ExportSvg,
     ExportExcalidraw,
     Quit,
+    CopyPng,
+    CopySvg,
+    Duplicate,
+    Delete,
 }
 
 impl Command {
@@ -108,6 +112,10 @@ impl Command {
             Command::ExportSvg => "Exportar SVG",
             Command::ExportExcalidraw => "Exportar .excalidraw",
             Command::Quit => "Salir",
+            Command::CopyPng => "Copiar como PNG",
+            Command::CopySvg => "Copiar como SVG",
+            Command::Duplicate => "Duplicar",
+            Command::Delete => "Borrar",
         }
     }
 
@@ -117,9 +125,26 @@ impl Command {
             Command::Fit => "F".into(),
             Command::ZoomReset => format!("{cmd}0"),
             Command::Quit => "Q".into(),
+            Command::CopyPng => {
+                if mac {
+                    "⇧⌥C".into()
+                } else {
+                    "Shift+Alt+C".into()
+                }
+            }
+            Command::Duplicate => format!("{cmd}D"),
+            Command::Delete => if mac { "⌫" } else { "Supr" }.into(),
             _ => String::new(),
         }
     }
+}
+
+/// Menú del clic derecho: dónde se abrió y qué ofrece.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Context {
+    pub x: f32,
+    pub y: f32,
+    pub items: Vec<Command>,
 }
 
 /// Aviso en una burbuja arriba al centro.
@@ -157,6 +182,7 @@ pub struct UiState {
     /// Opción bajo el mouse, para resaltarla.
     pub hover: Option<UiAction>,
     pub menu: bool,
+    pub context: Option<Context>,
     pub toast: Option<Toast>,
     pub zoom: f32,
     /// En macOS los atajos se muestran con ⌘.
@@ -311,6 +337,23 @@ fn layout(ui: &UiState) -> Layout {
             UiAction::Run(Command::ZoomReset),
         ));
     }
+    if let Some(c) = &ui.context {
+        let (cw, rh) = (220.0 * s, 32.0 * s);
+        let h = 2.0 * pad + rh * c.items.len() as f32;
+        let x = c.x.min(ui.width - cw - 8.0 * s).max(0.0);
+        let y = c.y.min(ui.height - h - 8.0 * s).max(0.0);
+        cards.push(Card {
+            r: [x, y, cw, h],
+            items: items.len()..items.len() + c.items.len(),
+            notes: false,
+        });
+        for (k, cmd) in c.items.iter().enumerate() {
+            items.push((
+                [x + pad, y + pad + rh * k as f32, cw - 2.0 * pad, rh],
+                UiAction::Run(*cmd),
+            ));
+        }
+    }
     let Some(p) = &ui.panel else {
         return Layout {
             bar,
@@ -443,7 +486,7 @@ fn item(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs, r: R, a: UiActio
             text_at(glyphs, pixmap, &text, cx, cy, 13.0 * s, INK, (0.5, 0.5));
         }
         UiAction::Run(cmd) => {
-            let tone = INK;
+            let tone = if cmd == Command::Delete { DANGER } else { INK };
             text_at(
                 glyphs,
                 pixmap,
