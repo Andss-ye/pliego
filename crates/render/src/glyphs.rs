@@ -1,5 +1,5 @@
 //! Texto rasterizado con fontdue y guardado por letra y tamaño: Kalam (OFL) para el tablero,
-//! recortada a letras latinas.
+//! Inter (OFL) para la interfaz. Las dos van recortadas a letras latinas.
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
@@ -8,6 +8,7 @@ use fontdue::{Font, FontSettings, Metrics};
 use tiny_skia::Pixmap;
 
 const KALAM: &[u8] = include_bytes!("../fonts/Kalam-Regular.ttf");
+const INTER: &[u8] = include_bytes!("../fonts/Inter-Medium.ttf");
 
 pub struct Glyphs {
     /// La fuente se lee una sola vez por programa: cada `Glyphs` solo guarda su caché.
@@ -23,6 +24,12 @@ impl Default for Glyphs {
 }
 
 impl Glyphs {
+    /// Letra de la interfaz: menú, avisos y números de la barra.
+    pub fn ui() -> Self {
+        static FONT: OnceLock<Font> = OnceLock::new();
+        Glyphs::with(&FONT, INTER)
+    }
+
     fn with(once: &'static OnceLock<Font>, bytes: &[u8]) -> Self {
         let font = once
             .get_or_init(|| Font::from_bytes(bytes, FontSettings::default()).expect("la fuente embebida es válida"));
