@@ -35,7 +35,9 @@ const USAGE: &str = "uso:
   pliego add <archivo>        agrega las líneas que llegan por la entrada estándar
   pliego png <archivo> [png]  guarda una imagen del tablero y escribe su ruta
   pliego export <archivo> <salida.png|svg|excalidraw>
-  pliego import <a.excalidraw> [b.pliego]";
+  pliego import <a.excalidraw> [b.pliego]
+  pliego rex install          agrega «Pliego: abrir tablero» a la paleta de Rex
+  pliego rex uninstall        lo quita";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -61,6 +63,11 @@ fn main() {
                 eprintln!("pliego: {skipped} elementos sin equivalente (imágenes u otros) no se importaron");
             }
         }),
+        Some("rex") => match args.get(1).map(String::as_str) {
+            Some("install") => cli::rex(true),
+            Some("uninstall") => cli::rex(false),
+            _ => Err(USAGE.into()),
+        },
         Some("open") => match cli::open(&file(1)) {
             Ok(true) => Ok(()),
             Ok(false) => view(file(1)),
