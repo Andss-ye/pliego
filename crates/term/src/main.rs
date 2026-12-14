@@ -6,7 +6,7 @@ mod braille;
 mod editor;
 
 use std::io::{self, Write as _};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::time::Duration;
 
@@ -16,11 +16,13 @@ use crossterm::event::{
 };
 use crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use crossterm::{cursor, execute};
+use notify::{RecursiveMode, Watcher as _};
 
 use app::App;
 
 enum Message {
     Input(Event),
+    FileChanged,
 }
 
 const USAGE: &str = "uso:
@@ -60,6 +62,18 @@ fn view(path: PathBuf) -> Result<(), String> {
 fn run(path: PathBuf) -> io::Result<()> {
     let (tx, rx) = mpsc::channel();
     let input_tx = tx.clone();
+    // Se vigila la carpeta: los editores y agentes suelen reemplazar el archivo en vez de editarlo.
+    let file = path.clone();
+    let mut watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+        // Leer el archivo también genera eventos de acceso: sin filtrarlos, recargar no terminaría nunca.
+        if res.is_ok_and(|e| !e.kind.is_access() && e.paths.iter().any(|p| p == &file)) {
+            let _ = tx.send(Message::FileChanged);
+        }
+    })
+    .map_err(io::Error::other)?;
+    watcher
+        .watch(path.parent().unwrap_or(Path::new(".")), RecursiveMode::NonRecursive)
+        .map_err(io::Error::other)?;
 
     let mut out = io::stdout();
     terminal::enable_raw_mode()?;
@@ -110,6 +124,7 @@ fn run(path: PathBuf) -> io::Result<()> {
         // Todo lo que llegó junto se aplica antes de dibujar una sola vez.
         for message in std::iter::once(first).chain(std::iter::from_fn(|| rx.recv_timeout(Duration::ZERO).ok())) {
             match message {
+                Message::FileChanged => dirty |= app.reload(),
                 Message::Input(Event::Resize(..)) => {
                     app.resize();
                     dirty = true;
