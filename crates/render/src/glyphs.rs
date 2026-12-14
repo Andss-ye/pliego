@@ -7,7 +7,7 @@ use std::sync::OnceLock;
 use fontdue::{Font, FontSettings, Metrics};
 use tiny_skia::Pixmap;
 
-const KALAM: &[u8] = include_bytes!("../fonts/Kalam-Regular.ttf");
+pub(crate) const KALAM: &[u8] = include_bytes!("../fonts/Kalam-Regular.ttf");
 const INTER: &[u8] = include_bytes!("../fonts/Inter-Medium.ttf");
 
 pub struct Glyphs {
