@@ -6,8 +6,8 @@
 use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use pliego_core::{Change, Doc, End, Item, Shape, apply};
-use pliego_render::{extent, hit};
+use pliego_core::{Change, Doc, End, Item, Look, PathKind, RectKind, Shape, apply};
+use pliego_render::{extent, hit, hit_except};
 
 use crate::ui::Tool;
 
@@ -22,12 +22,15 @@ pub enum Outcome {
 
 enum Gesture {
     Move { from: (f32, f32), ids: Vec<String> },
+    Create { id: String, from: (f32, f32) },
     Marquee { from: (f32, f32), to: (f32, f32) },
 }
 
 pub struct Editor {
     pub tool: Tool,
     pub selected: Vec<String>,
+    /// Estilo para lo próximo que se dibuje.
+    pub look: Look,
     gesture: Option<(Gesture, Doc)>,
     undo: Vec<Change>,
     redo: Vec<Change>,
@@ -42,6 +45,7 @@ impl Default for Editor {
         Editor {
             tool: Tool::Select,
             selected: Vec::new(),
+            look: Look::default(),
             gesture: None,
             undo: Vec::new(),
             redo: Vec::new(),
@@ -54,6 +58,15 @@ impl Editor {
     /// Si hay un gesto en curso, el tablero en memoria tiene cambios sin guardar.
     pub fn busy(&self) -> bool {
         self.gesture.is_some()
+    }
+
+    /// Elementos que existen solo en memoria mientras se dibujan o se escriben.
+    pub fn in_progress(&self) -> Vec<String> {
+        let mut ids: Vec<String> = Vec::new();
+        if let Some((Gesture::Create { id, .. }, _)) = &self.gesture {
+            ids.push(id.clone());
+        }
+        ids
     }
 
     /// Recuadro de selección en curso, en el mundo.
@@ -88,13 +101,21 @@ impl Editor {
                     }
                 }
             }
+            tool => {
+                let item = self.new_item(doc, tool, x, y);
+                let id = item.id.clone();
+                doc.items.push(item);
+                // Mientras se dibuja no hay recuadro de selección.
+                self.selected.clear();
+                Gesture::Create { id, from: (x, y) }
+            }
         };
         self.gesture = Some((gesture, start));
         out = merge(out, Outcome::Redraw);
         out
     }
 
-    pub fn drag(&mut self, doc: &mut Doc, x: f32, y: f32, _tol: f32) -> Outcome {
+    pub fn drag(&mut self, doc: &mut Doc, x: f32, y: f32, tol: f32) -> Outcome {
         let Some((gesture, start)) = &mut self.gesture else {
             return Outcome::Nothing;
         };
@@ -108,6 +129,29 @@ impl Editor {
                     }
                 }
             }
+            Gesture::Create { id, from } => {
+                let from = *from;
+                let target = hit_except(doc, x, y, tol, id)
+                    .map(|i| doc.items[i].id.clone())
+                    .filter(|t| !matches!(find(doc, t).map(|i| &i.shape), Some(Shape::Arrow { .. })));
+                let Some(item) = doc.items.iter_mut().find(|i| &i.id == id) else {
+                    return Outcome::Nothing;
+                };
+                match &mut item.shape {
+                    Shape::Rect { .. } => set_rect(item, rect(from, (x, y))),
+                    Shape::Arrow { to, .. } => *to = target.map_or(End::Point(x, y), End::Item),
+                    Shape::Path {
+                        kind: PathKind::Line,
+                        points,
+                    } => points[1] = (x, y),
+                    Shape::Path { points, .. } => {
+                        if points.last().is_some_and(|p| (p.0 - x).hypot(p.1 - y) >= tol / 3.0) {
+                            points.push((x, y));
+                        }
+                    }
+                    Shape::Text { .. } => {}
+                }
+            }
             Gesture::Marquee { to, .. } => *to = (x, y),
         }
         Outcome::Redraw
@@ -119,6 +163,14 @@ impl Editor {
         };
         let touched: Vec<String> = match gesture {
             Gesture::Move { ids, .. } => ids,
+            Gesture::Create { id, .. } => {
+                self.finish_create(doc, &id);
+                if find(doc, &id).is_some() {
+                    self.selected = vec![id.clone()];
+                    self.tool = Tool::Select;
+                }
+                vec![id]
+            }
             Gesture::Marquee { from, to } => {
                 let area = rect(from, to);
                 for item in &doc.items {
@@ -186,12 +238,95 @@ impl Editor {
         }
         self.redo.clear();
     }
+
+    /// Al soltar: una forma de un clic toma su tamaño natural; un trazo muy corto se descarta.
+    fn finish_create(&mut self, doc: &mut Doc, id: &str) {
+        let Some(at) = doc.items.iter().position(|i| i.id == id) else {
+            return;
+        };
+        let item = &mut doc.items[at];
+        let tiny = match &mut item.shape {
+            Shape::Rect { kind, x, y, w, h } if *w < 8.0 && *h < 8.0 => {
+                let (nw, nh) = match kind {
+                    RectKind::Note => (200.0, 200.0),
+                    RectKind::Frame => (400.0, 300.0),
+                    _ => (160.0, 80.0),
+                };
+                (*x, *y, *w, *h) = (*x - nw / 2.0, *y - nh / 2.0, nw, nh);
+                false
+            }
+            Shape::Path { points, .. } => {
+                points.len() < 2
+                    || points
+                        .windows(2)
+                        .map(|p| (p[1].0 - p[0].0).hypot(p[1].1 - p[0].1))
+                        .sum::<f32>()
+                        < 4.0
+            }
+            Shape::Arrow { .. } => doc_arrow_too_short(doc, at),
+            _ => false,
+        };
+        if tiny {
+            doc.items.remove(at);
+            self.selected.retain(|s| s != id);
+        }
+    }
+
+    fn new_item(&self, doc: &Doc, tool: Tool, x: f32, y: f32) -> Item {
+        let (x, y) = (x.round(), y.round());
+        let rect = |kind| Shape::Rect {
+            kind,
+            x,
+            y,
+            w: 0.0,
+            h: 0.0,
+        };
+        let shape = match tool {
+            Tool::Box => rect(RectKind::Box),
+            Tool::Ellipse => rect(RectKind::Ellipse),
+            Tool::Diamond => rect(RectKind::Diamond),
+            Tool::Note => rect(RectKind::Note),
+            _ => Shape::Path {
+                kind: PathKind::Ink,
+                points: vec![(x, y)],
+            },
+        };
+        let look = self.look.clone();
+        Item {
+            id: fresh_id(doc, prefix(&shape), &[]),
+            shape,
+            label: None,
+            look,
+        }
+    }
 }
 
 fn merge(a: Outcome, b: Outcome) -> Outcome {
     match a {
         Outcome::Nothing => b,
         other => other,
+    }
+}
+
+fn doc_arrow_too_short(doc: &Doc, at: usize) -> bool {
+    match &doc.items[at].shape {
+        Shape::Arrow {
+            from: End::Point(ax, ay),
+            to: End::Point(bx, by),
+        } => (bx - ax).hypot(by - ay) < 8.0,
+        // Un clic sin arrastrar sobre una figura deja la otra punta dentro de ella.
+        Shape::Arrow {
+            from: End::Item(id),
+            to: End::Point(x, y),
+        }
+        | Shape::Arrow {
+            from: End::Point(x, y),
+            to: End::Item(id),
+        } => find(doc, id)
+            .and_then(|item| extent(doc, item))
+            .is_some_and(|(x0, y0, x1, y1)| (x0..=x1).contains(x) && (y0..=y1).contains(y)),
+        Shape::Arrow { from, to } => from == to,
+        _ => false,
     }
 }
 
@@ -251,6 +386,12 @@ fn round(item: &mut Item) {
     }
 }
 
+fn set_rect(item: &mut Item, (x0, y0, x1, y1): (f32, f32, f32, f32)) {
+    if let Shape::Rect { x, y, w, h, .. } = &mut item.shape {
+        (*x, *y, *w, *h) = (x0, y0, x1 - x0, y1 - y0);
+    }
+}
+
 fn rect(a: (f32, f32), b: (f32, f32)) -> (f32, f32, f32, f32) {
     (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1))
 }
@@ -274,10 +415,39 @@ fn diff(before: &Doc, after: &Doc, ids: &[String]) -> Change {
     change
 }
 
+fn prefix(shape: &Shape) -> &'static str {
+    match shape {
+        Shape::Rect { kind, .. } => match kind {
+            RectKind::Box => "box",
+            RectKind::Ellipse => "ellipse",
+            RectKind::Diamond => "diamond",
+            RectKind::Note => "note",
+            RectKind::Frame => "frame",
+        },
+        Shape::Text { .. } => "text",
+        Shape::Path {
+            kind: PathKind::Line, ..
+        } => "line",
+        Shape::Path { .. } => "ink",
+        Shape::Arrow { .. } => "a",
+    }
+}
+
+fn fresh_id(doc: &Doc, prefix: &str, taken: &[String]) -> String {
+    (1..)
+        .map(|n| format!("{prefix}{n}"))
+        .find(|id| find(doc, id).is_none() && !taken.contains(id))
+        .expect("siempre hay un id libre")
+}
+
 /// Herramienta de cada tecla, con los números de Excalidraw. El marco solo se elige en la barra.
 fn tool_for(c: char) -> Option<Tool> {
     Some(match c {
         '1' => Tool::Select,
+        '2' => Tool::Box,
+        '3' => Tool::Diamond,
+        '4' => Tool::Ellipse,
+        '9' => Tool::Note,
         _ => return None,
     })
 }
@@ -306,6 +476,45 @@ mod tests {
         ed.drag(doc, (from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0, 4.0);
         ed.drag(doc, to.0, to.1, 4.0);
         ed.up(doc)
+    }
+
+    #[test]
+    fn dragging_with_the_box_tool_creates_a_box() {
+        let mut doc = parse("pliego 1\n").unwrap();
+        let mut ed = Editor {
+            tool: Tool::Box,
+            ..Editor::default()
+        };
+        let Outcome::Commit(change) = drag(&mut ed, &mut doc, (10.0, 10.0), (110.0, 60.0)) else {
+            panic!("debía guardar");
+        };
+        assert_eq!(write(&doc).unwrap(), "pliego 1\nbox box1 10 10 100 50\n");
+        assert_eq!(change.insert.len(), 1, "lo nuevo nunca reemplaza");
+        assert!(change.put.is_empty());
+        assert_eq!(ed.tool, Tool::Select);
+        assert_eq!(ed.selected, ["box1"]);
+    }
+
+    #[test]
+    fn saved_coordinates_are_whole_numbers() {
+        let mut doc = parse("pliego 1\n").unwrap();
+        let mut ed = Editor {
+            tool: Tool::Box,
+            ..Editor::default()
+        };
+        drag(&mut ed, &mut doc, (10.4, 10.6), (110.7, 60.2));
+        assert_eq!(write(&doc).unwrap(), "pliego 1\nbox box1 10 11 100 50\n");
+    }
+
+    #[test]
+    fn a_click_with_the_box_tool_makes_a_default_box() {
+        let mut doc = parse("pliego 1\n").unwrap();
+        let mut ed = Editor {
+            tool: Tool::Box,
+            ..Editor::default()
+        };
+        drag(&mut ed, &mut doc, (100.0, 100.0), (100.0, 100.0));
+        assert_eq!(write(&doc).unwrap(), "pliego 1\nbox box1 20 60 160 80\n");
     }
 
     #[test]
@@ -346,5 +555,20 @@ mod tests {
         };
         assert_eq!(change.put[0].label.as_deref(), Some("API v2"));
         assert!(write(&doc).unwrap().contains("box a \"API v2\" 10 0 100 50"));
+    }
+
+    #[test]
+    fn a_new_box_is_selected_only_when_released() {
+        let mut doc = parse("pliego 1\n").unwrap();
+        let mut ed = Editor {
+            tool: Tool::Box,
+            ..Editor::default()
+        };
+        ed.down(&mut doc, 0.0, 0.0, 4.0, false, t0());
+        ed.drag(&mut doc, 100.0, 60.0, 4.0);
+        assert!(ed.selected.is_empty());
+        ed.up(&mut doc);
+        assert_eq!(ed.selected.len(), 1);
+        assert_eq!(ed.tool, Tool::Select);
     }
 }
