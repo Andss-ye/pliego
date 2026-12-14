@@ -31,7 +31,10 @@ enum Message {
 
 const USAGE: &str = "uso:
   pliego <archivo>            abre el tablero en este panel
-  pliego add <archivo>        agrega las líneas que llegan por la entrada estándar";
+  pliego add <archivo>        agrega las líneas que llegan por la entrada estándar
+  pliego png <archivo> [png]  guarda una imagen del tablero y escribe su ruta
+  pliego export <archivo> <salida.png|svg|excalidraw>
+  pliego import <a.excalidraw> [b.pliego]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -49,6 +52,14 @@ fn main() {
             return;
         }
         Some("add") => cli::add(&file(1)),
+        Some("png") => cli::png(&file(1), args.get(2).map(PathBuf::from)).map(|out| println!("{}", out.display())),
+        Some("export") => cli::export_file(&file(1), &file(2)).map(|()| println!("{}", file(2).display())),
+        Some("import") => cli::import(&file(1), args.get(2).map(PathBuf::from)).map(|(out, skipped)| {
+            println!("{}", out.display());
+            if skipped > 0 {
+                eprintln!("pliego: {skipped} elementos sin equivalente (imágenes u otros) no se importaron");
+            }
+        }),
         Some(_) => view(file(0)),
     };
     if let Err(e) = result {
@@ -58,6 +69,16 @@ fn main() {
 }
 
 fn view(path: PathBuf) -> Result<(), String> {
+    // Un `.excalidraw` se abre como su `.pliego` hermano; si no existe, se importa primero.
+    let path = if path.extension().is_some_and(|e| e == "excalidraw") {
+        let twin = path.with_extension("pliego");
+        if !twin.exists() {
+            cli::import(&path, Some(twin.clone()))?;
+        }
+        twin
+    } else {
+        path
+    };
     if !path.exists() {
         std::fs::write(&path, "pliego 1\n").map_err(|e| format!("no se pudo crear {}: {e}", path.display()))?;
     }
