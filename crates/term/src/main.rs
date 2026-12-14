@@ -5,6 +5,8 @@ mod app;
 mod braille;
 mod cli;
 mod editor;
+mod kitty;
+mod tiles;
 mod ui;
 
 use std::io::{self, Write as _};
@@ -109,17 +111,29 @@ fn run(path: PathBuf) -> io::Result<()> {
         }
     });
 
+    // Sin gráficos Kitty (o con PLIEGO_BRAILLE=1) el tablero va en caracteres Braille.
+    let braille = !kitty::supported() || std::env::var_os("PLIEGO_BRAILLE").is_some_and(|v| v == "1");
+    // Mouse en píxeles: el arrastre sigue a la mano sin saltar de celda en celda.
+    let pixel_mouse = !braille;
+    if pixel_mouse {
+        out.write_all(b"\x1b[?1016h")?;
+        out.flush()?;
+    }
     let previous = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         restore();
         previous(info);
     }));
 
-    let mut app = App::new(path, false);
-    app.braille = true;
+    let mut app = App::new(path, pixel_mouse);
+    app.braille = braille;
     app.reload();
     app.resize();
     app.fit();
+    if !braille {
+        // Imágenes que dejó otra sesión cerrada a la fuerza.
+        out.write_all(&kitty::clear())?;
+    }
     app.draw(&mut out)?;
 
     while let Ok(first) = rx.recv() {
@@ -151,6 +165,9 @@ fn run(path: PathBuf) -> io::Result<()> {
             app.draw(&mut out)?;
         }
     }
+    if !app.braille {
+        out.write_all(&kitty::clear())?;
+    }
     Ok(())
 }
 
@@ -165,6 +182,9 @@ impl Drop for Restore {
 
 fn restore() {
     let mut out = io::stdout();
+    // También al salir por un error o un pánico: la terminal no se queda con los mosaicos.
+    let _ = out.write_all(&kitty::clear());
+    let _ = out.write_all(b"\x1b[?1016l");
     let _ = execute!(out, PopKeyboardEnhancementFlags);
     let _ = execute!(out, DisableMouseCapture, cursor::Show, LeaveAlternateScreen);
     let _ = terminal::disable_raw_mode();

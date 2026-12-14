@@ -10,6 +10,7 @@ path = "src/main.rs"
 
 [dependencies]
 crossterm = "0.29"
+flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 notify = "9"
 pliego-core = { version = "0.0.0", path = "../core" }
 pliego-render = { version = "0.0.0", path = "../render" }
