@@ -13,6 +13,7 @@ pub enum Tool {
     Arrow,
     Line,
     Pen,
+    Text,
     Note,
     Eraser,
 }

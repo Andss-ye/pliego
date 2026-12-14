@@ -3,7 +3,7 @@
 //! Trabaja en coordenadas del mundo. Mientras dura un gesto cambia el tablero en memoria
 //! para que se vea al instante; al soltar devuelve un `Change` que la app guarda en el archivo.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use pliego_core::{Change, Doc, End, Item, Look, PathKind, RectKind, Shape, apply};
@@ -18,6 +18,13 @@ pub enum Outcome {
     Redraw,
     /// Algo cambió para siempre: hay que guardarlo.
     Commit(Change),
+}
+
+/// Etiqueta que se está escribiendo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Editing {
+    pub id: String,
+    before: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -41,14 +48,17 @@ pub struct Editor {
     pub selected: Vec<String>,
     /// Estilo para lo próximo que se dibuje.
     pub look: Look,
+    pub editing: Option<Editing>,
     gesture: Option<(Gesture, Doc)>,
     undo: Vec<Change>,
     redo: Vec<Change>,
+    last_down: Option<(Instant, f32, f32)>,
     /// Atajos de macOS (⌘, ⌥ + rueda) o de Linux y Windows (Ctrl).
     pub mac: bool,
 }
 
 const HISTORY: usize = 100;
+const DOUBLE_CLICK: Duration = Duration::from_millis(400);
 
 impl Default for Editor {
     fn default() -> Self {
@@ -56,9 +66,11 @@ impl Default for Editor {
             tool: Tool::Select,
             selected: Vec::new(),
             look: Look::default(),
+            editing: None,
             gesture: None,
             undo: Vec::new(),
             redo: Vec::new(),
+            last_down: None,
             mac: cfg!(target_os = "macos"),
         }
     }
@@ -67,12 +79,12 @@ impl Default for Editor {
 impl Editor {
     /// Si hay un gesto en curso, el tablero en memoria tiene cambios sin guardar.
     pub fn busy(&self) -> bool {
-        self.gesture.is_some()
+        self.gesture.is_some() || self.editing.is_some()
     }
 
     /// Elementos que existen solo en memoria mientras se dibujan o se escriben.
     pub fn in_progress(&self) -> Vec<String> {
-        let mut ids: Vec<String> = Vec::new();
+        let mut ids: Vec<String> = self.editing.iter().map(|e| e.id.clone()).collect();
         if let Some((Gesture::Create { id, .. }, _)) = &self.gesture {
             ids.push(id.clone());
         }
@@ -108,12 +120,21 @@ impl Editor {
         }
     }
 
-    pub fn down(&mut self, doc: &mut Doc, x: f32, y: f32, tol: f32, shift: bool, _now: Instant) -> Outcome {
-        let mut out = Outcome::Nothing;
+    pub fn down(&mut self, doc: &mut Doc, x: f32, y: f32, tol: f32, shift: bool, now: Instant) -> Outcome {
+        let mut out = self.finish_editing(doc);
+        let double = self
+            .last_down
+            .is_some_and(|(t, lx, ly)| now.duration_since(t) < DOUBLE_CLICK && (lx - x).hypot(ly - y) <= tol);
+        self.last_down = Some((now, x, y));
         let start = doc.clone();
         let under = hit(doc, x, y, tol).map(|i| doc.items[i].id.clone());
         let gesture = match self.tool {
             Tool::Select => {
+                if double && let Some(id) = &under {
+                    self.selected = vec![id.clone()];
+                    self.start_editing(doc, id);
+                    return merge(out, Outcome::Redraw);
+                }
                 if let Some(corner) = self.corner_at(doc, x, y, tol) {
                     let id = self.selected[0].clone();
                     Gesture::Resize { id, corner }
@@ -145,6 +166,13 @@ impl Editor {
                 doc.items.push(item);
                 // Mientras se dibuja no hay recuadro de selección.
                 self.selected.clear();
+                if tool == Tool::Text {
+                    self.selected = vec![id.clone()];
+                    self.start_editing(doc, &id);
+                    self.tool = Tool::Select;
+                    self.editing.as_mut().expect("recién creada").before = None;
+                    return merge(out, Outcome::Redraw);
+                }
                 Gesture::Create { id, from: (x, y) }
             }
         };
@@ -272,6 +300,23 @@ impl Editor {
     /// Teclas del editor. `None` si la tecla no es suya.
     pub fn key(&mut self, doc: &mut Doc, key: KeyEvent) -> Option<Outcome> {
         let ctrl = primary(key.modifiers, self.mac);
+        if let Some(editing) = &self.editing {
+            let id = editing.id.clone();
+            let Some(item) = doc.items.iter_mut().find(|i| i.id == id) else {
+                self.editing = None;
+                return Some(Outcome::Redraw);
+            };
+            let label = item.label.get_or_insert_with(String::new);
+            match key.code {
+                KeyCode::Char(c) if !ctrl => label.push(c),
+                KeyCode::Backspace => {
+                    label.pop();
+                }
+                KeyCode::Enter | KeyCode::Esc => return Some(self.finish_editing(doc)),
+                _ => return Some(Outcome::Nothing),
+            }
+            return Some(Outcome::Redraw);
+        }
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
         Some(match key.code {
             KeyCode::Char('z') if ctrl && shift => self.redo(doc),
@@ -289,6 +334,11 @@ impl Editor {
                     ..Default::default()
                 };
                 self.commit(doc, change)
+            }
+            KeyCode::Enter if self.selected.len() == 1 => {
+                let id = self.selected[0].clone();
+                self.start_editing(doc, &id);
+                Outcome::Redraw
             }
             KeyCode::Esc => {
                 self.tool = Tool::Select;
@@ -388,6 +438,63 @@ impl Editor {
         outcome
     }
 
+    fn start_editing(&mut self, doc: &mut Doc, id: &str) {
+        let Some(item) = doc.items.iter().find(|i| i.id == id) else {
+            return;
+        };
+        if matches!(item.shape, Shape::Path { .. }) {
+            return;
+        }
+        self.editing = Some(Editing {
+            id: id.to_string(),
+            before: item.label.clone(),
+        });
+    }
+
+    /// Termina de escribir una etiqueta: la guarda, o quita un texto que quedó vacío.
+    pub fn finish_editing(&mut self, doc: &mut Doc) -> Outcome {
+        let Some(editing) = self.editing.take() else {
+            return Outcome::Nothing;
+        };
+        let Some(item) = doc.items.iter_mut().find(|i| i.id == editing.id) else {
+            return Outcome::Redraw;
+        };
+        if item.label.as_deref().is_some_and(|l| l.trim().is_empty()) {
+            item.label = None;
+        }
+        let item = item.clone();
+        let mut before = doc.clone();
+        // Un texto siempre tiene etiqueta en el archivo: sin etiqueta previa, es nuevo.
+        let created = editing.before.is_none() && matches!(item.shape, Shape::Text { .. });
+        if let Some(b) = before.items.iter_mut().find(|i| i.id == item.id) {
+            b.label = editing.before.clone();
+        }
+        if matches!(item.shape, Shape::Text { .. }) && item.label.is_none() {
+            doc.items.retain(|i| i.id != item.id);
+            self.selected.retain(|id| id != &item.id);
+            if created {
+                return Outcome::Redraw;
+            }
+            return self.commit_from(before, doc, vec![item.id]);
+        }
+        if created {
+            before.items.retain(|i| i.id != item.id);
+        } else if item.label == editing.before {
+            return Outcome::Redraw;
+        }
+        self.commit_from(before, doc, vec![item.id])
+    }
+
+    /// Guarda lo que cambió en `ids` entre `before` y `doc`.
+    fn commit_from(&mut self, mut before: Doc, doc: &Doc, ids: Vec<String>) -> Outcome {
+        let change = diff(&before, doc, &ids);
+        if change.is_empty() {
+            return Outcome::Redraw;
+        }
+        self.push_undo(apply(&mut before, &change));
+        Outcome::Commit(change)
+    }
+
     /// Al soltar: una forma de un clic toma su tamaño natural; un trazo muy corto se descarta.
     fn finish_create(&mut self, doc: &mut Doc, id: &str) {
         let Some(at) = doc.items.iter().position(|i| i.id == id) else {
@@ -449,6 +556,7 @@ impl Editor {
             Tool::Ellipse => rect(RectKind::Ellipse),
             Tool::Diamond => rect(RectKind::Diamond),
             Tool::Note => rect(RectKind::Note),
+            Tool::Text => Shape::Text { x, y },
             Tool::Arrow => {
                 let from = under
                     .filter(|id| !matches!(find(doc, id).map(|i| &i.shape), Some(Shape::Arrow { .. })))
@@ -667,6 +775,7 @@ fn tool_for(c: char) -> Option<Tool> {
         '5' => Tool::Arrow,
         '6' => Tool::Line,
         '7' => Tool::Pen,
+        '8' => Tool::Text,
         '9' => Tool::Note,
         '0' => Tool::Eraser,
         _ => return None,
@@ -801,6 +910,55 @@ mod tests {
     }
 
     #[test]
+    fn typing_a_label_saves_once_when_done() {
+        let mut doc = parse(BOARD).unwrap();
+        let mut ed = Editor {
+            selected: vec!["a".into()],
+            ..Editor::default()
+        };
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        assert_eq!(ed.key(&mut doc, key(KeyCode::Enter)), Some(Outcome::Redraw));
+        for c in "API".chars() {
+            assert_eq!(ed.key(&mut doc, key(KeyCode::Char(c))), Some(Outcome::Redraw));
+        }
+        let Some(Outcome::Commit(change)) = ed.key(&mut doc, key(KeyCode::Enter)) else {
+            panic!("debía guardar");
+        };
+        assert_eq!(change.put[0].label.as_deref(), Some("API"));
+        ed.undo(&mut doc);
+        assert_eq!(write(&doc).unwrap(), BOARD);
+    }
+
+    #[test]
+    fn an_empty_new_text_leaves_nothing() {
+        let mut doc = parse("pliego 1\n").unwrap();
+        let mut ed = Editor {
+            tool: Tool::Text,
+            ..Editor::default()
+        };
+        ed.down(&mut doc, 10.0, 10.0, 4.0, false, t0());
+        let out = ed.key(&mut doc, KeyEvent::new(KeyCode::Esc, KeyModifiers::NONE));
+        assert_eq!(out, Some(Outcome::Redraw));
+        assert!(doc.items.is_empty());
+    }
+
+    #[test]
+    fn a_new_text_is_saved_and_undo_removes_it() {
+        let mut doc = parse("pliego 1\n").unwrap();
+        let mut ed = Editor {
+            tool: Tool::Text,
+            ..Editor::default()
+        };
+        ed.down(&mut doc, 10.0, 10.0, 4.0, false, t0());
+        ed.key(&mut doc, KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
+        let out = ed.key(&mut doc, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        assert!(matches!(out, Some(Outcome::Commit(_))));
+        assert_eq!(write(&doc).unwrap(), "pliego 1\ntext text1 \"h\" 10 10\n");
+        ed.undo(&mut doc);
+        assert!(doc.items.is_empty());
+    }
+
+    #[test]
     fn a_marquee_selects_what_is_fully_inside() {
         let mut doc = parse(BOARD).unwrap();
         let mut ed = Editor::default();
@@ -836,6 +994,26 @@ mod tests {
     }
 
     #[test]
+    fn undo_of_a_text_that_reuses_an_old_id_removes_it_cleanly() {
+        let mut doc = parse("pliego 1\n").unwrap();
+        let mut ed = Editor::default();
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        let new_text = |ed: &mut Editor, doc: &mut Doc, c: char| {
+            ed.tool = Tool::Text;
+            ed.down(doc, 10.0, 10.0, 4.0, false, t0() + Duration::from_secs(5));
+            ed.key(doc, key(KeyCode::Char(c)));
+            ed.key(doc, key(KeyCode::Enter));
+        };
+        new_text(&mut ed, &mut doc, 'a');
+        ed.selected = vec!["text1".into()];
+        ed.key(&mut doc, key(KeyCode::Delete));
+        new_text(&mut ed, &mut doc, 'b');
+        assert_eq!(write(&doc).unwrap(), "pliego 1\ntext text1 \"b\" 10 10\n");
+        ed.undo(&mut doc);
+        assert_eq!(write(&doc).unwrap(), "pliego 1\n");
+    }
+
+    #[test]
     fn dragging_keeps_what_the_agent_changed_on_the_same_shape() {
         let mut doc = parse(BOARD).unwrap();
         let mut ed = Editor::default();
@@ -848,6 +1026,20 @@ mod tests {
         };
         assert_eq!(change.put[0].label.as_deref(), Some("API v2"));
         assert!(write(&doc).unwrap().contains("box a \"API v2\" 10 0 100 50"));
+    }
+
+    #[test]
+    fn if_the_item_being_typed_vanishes_the_keyboard_still_works() {
+        let mut doc = parse(BOARD).unwrap();
+        let mut ed = Editor {
+            selected: vec!["a".into()],
+            ..Editor::default()
+        };
+        let key = |c| KeyEvent::new(c, KeyModifiers::NONE);
+        ed.key(&mut doc, key(KeyCode::Enter));
+        doc.items.retain(|i| i.id != "a");
+        assert_eq!(ed.key(&mut doc, key(KeyCode::Char('x'))), Some(Outcome::Redraw));
+        assert!(ed.editing.is_none());
     }
 
     #[test]

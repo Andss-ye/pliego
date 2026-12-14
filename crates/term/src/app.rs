@@ -6,7 +6,7 @@ use std::time::Instant;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use crossterm::terminal;
-use pliego_core::{Change, Doc, apply, parse, write};
+use pliego_core::{Change, Doc, Shape, apply, parse, write};
 use pliego_render::{Renderer, View, board_bounds, extent};
 use tiny_skia::Pixmap;
 
@@ -225,9 +225,13 @@ impl App {
         let ctrl = crate::editor::primary(key.modifiers, self.editor.mac);
         // Ctrl+C sale en todo sistema; ⌘C en Mac es copiar, no salir.
         let quit = (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c'))
-            || (!ctrl && key.code == KeyCode::Char('q'));
+            || (!ctrl && key.code == KeyCode::Char('q') && self.editor.editing.is_none());
         if quit {
             return None;
+        }
+        if self.editor.editing.is_some() {
+            let outcome = self.editor.key(&mut self.doc, key).unwrap_or(Outcome::Nothing);
+            return Some(self.handle(outcome));
         }
         let (w, h) = self.pixels();
         let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
@@ -327,12 +331,23 @@ impl App {
     pub fn draw(&mut self, out: &mut io::Stdout) -> io::Result<()> {
         let overlay = self.overlay();
         let scale = self.scale();
+        // Mientras se escribe una etiqueta se ve el cursor de texto al final.
+        let mut doc = std::borrow::Cow::Borrowed(&self.doc);
+        if let Some(editing) = &self.editor.editing
+            && let Some(item) = doc.to_mut().items.iter_mut().find(|i| i.id == editing.id)
+        {
+            let label = item.label.get_or_insert_with(String::new);
+            label.push('|');
+            if matches!(item.shape, Shape::Text { .. }) && label.len() == 1 {
+                *label = "|".into();
+            }
+        }
         let screen = self.pixels();
         if screen.0 == 0 || screen.1 == 0 {
             return Ok(());
         }
         if let Some(pixmap) = self.pixmap.as_mut().filter(|_| self.braille) {
-            self.renderer.render(&self.doc, pixmap, self.view);
+            self.renderer.render(&doc, pixmap, self.view);
             ui::draw_overlay(pixmap, &overlay, scale);
             let mut text = format!("\x1b[?2026h{}", braille::frame(pixmap, self.size.0, self.size.1));
             text.push_str("\x1b[?2026l");
@@ -401,6 +416,56 @@ mod tests {
         app.reload();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "pliego 1\nbox b 0 100 10 10\n");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pliego-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("t.pliego")
+    }
+
+    #[test]
+    fn a_new_text_being_typed_survives_a_reload() {
+        let path = scratch("typing");
+        std::fs::write(&path, "pliego 1\nbox a 0 0 100 50\n").unwrap();
+        let mut app = App::new(path.clone(), true);
+        app.size = (100, 40);
+        app.reload();
+        app.editor.tool = Tool::Text;
+        app.mouse(MouseEventKind::Down(MouseButton::Left), 300, 300, KeyModifiers::NONE);
+        app.mouse(MouseEventKind::Up(MouseButton::Left), 300, 300, KeyModifiers::NONE);
+        app.key(KeyEvent::new(KeyCode::Char('h'), KeyModifiers::NONE));
+        std::fs::write(&path, "pliego 1\nbox a 0 0 100 50\nbox agente 0 200 10 10\n").unwrap();
+        app.reload();
+        app.key(KeyEvent::new(KeyCode::Char('i'), KeyModifiers::NONE));
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"hi\""), "{text}");
+        assert!(text.contains("box agente"), "{text}");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_change_the_writer_refuses_does_not_block_later_saves() {
+        let path = scratch("refused");
+        std::fs::write(&path, "pliego 1\nbox a 0 0 100 50\n").unwrap();
+        let mut app = App::new(path.clone(), true);
+        app.size = (100, 40);
+        app.reload();
+        // Un texto sin etiqueta no se puede escribir.
+        let mut bad = app.doc.items[0].clone();
+        bad.id = "t".into();
+        bad.shape = Shape::Text { x: 0.0, y: 0.0 };
+        bad.label = None;
+        app.save(Some(Change {
+            put: vec![bad],
+            ..Default::default()
+        }));
+        assert!(app.error.is_some());
+        app.editor.selected = vec!["a".into()];
+        app.key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE));
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "pliego 1\n");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
     #[test]
@@ -474,5 +539,59 @@ mod tests {
         assert_ne!(app.view.y, y, "mueve el tablero");
         app.mouse(MouseEventKind::ScrollUp, 100, 100, KeyModifiers::CONTROL);
         assert!(app.view.zoom > zoom);
+    }
+
+    #[test]
+    fn a_refused_change_does_not_drop_the_good_ones_waiting() {
+        let path = scratch("partial");
+        std::fs::write(&path, "pliego 1\nbox a 0 0 100 50\n").unwrap();
+        let mut app = App::new(path.clone(), true);
+        app.size = (100, 40);
+        app.reload();
+        std::fs::write(&path, "pliego 1\nbox a 0 0 100 50\nbox roto\n").unwrap();
+        app.editor.selected = vec!["a".into()];
+        app.key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE));
+        let mut bad = app
+            .doc
+            .items
+            .first()
+            .cloned()
+            .unwrap_or_else(|| parse("pliego 1\nbox t 0 0 1 1\n").unwrap().items[0].clone());
+        bad.id = "t".into();
+        bad.shape = Shape::Text { x: 0.0, y: 0.0 };
+        bad.label = None;
+        app.pending.push(Change {
+            put: vec![bad],
+            ..Default::default()
+        });
+        std::fs::write(&path, "pliego 1\nbox a 0 0 100 50\nbox b 0 100 10 10\n").unwrap();
+        app.reload();
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            "pliego 1\nbox b 0 100 10 10\n",
+            "el borrado de a se guardó"
+        );
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn what_the_agent_wrote_shows_up_after_a_save_while_busy() {
+        let path = scratch("busy");
+        std::fs::write(&path, "pliego 1\nbox a \"API\" 0 0 100 50\n").unwrap();
+        let mut app = App::new(path.clone(), true);
+        app.size = (100, 40);
+        app.reload();
+        app.editor.tool = Tool::Select;
+        app.editor.selected = vec!["a".into()];
+        app.key(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        app.key(KeyEvent::new(KeyCode::Char('x'), KeyModifiers::NONE));
+        std::fs::write(&path, "pliego 1\nbox a \"API\" 0 0 100 50\nbox z 0 200 10 10\n").unwrap();
+        // Clic en vacío: termina de escribir (guarda) y empieza un recuadro de selección.
+        app.mouse(MouseEventKind::Down(MouseButton::Left), 700, 500, KeyModifiers::NONE);
+        app.mouse(MouseEventKind::Up(MouseButton::Left), 700, 500, KeyModifiers::NONE);
+        app.reload();
+        assert!(app.doc.items.iter().any(|i| i.id == "z"), "z se ve");
+        assert!(std::fs::read_to_string(&path).unwrap().contains("APIx"));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }
