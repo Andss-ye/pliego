@@ -11,7 +11,7 @@
 //! valor por defecto no se escriben.
 
 use std::collections::HashSet;
-use std::fmt;
+use std::fmt::{self, Write as _};
 
 use crate::model::*;
 
@@ -258,4 +258,90 @@ fn color(value: &str) -> Result<Color> {
 /// Un id es letras, números, `_`, `-` o `.`: nunca se confunde con un punto ni con `->`.
 pub(crate) fn valid_id(id: &str) -> bool {
     !id.is_empty() && id != "->" && id.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.'))
+}
+
+/// Escribe el tablero en su forma canónica, sin los valores por defecto. Falla si el
+/// texto no se leería igual: así nunca se guarda un tablero que no se puede abrir.
+pub fn write(doc: &Doc) -> std::result::Result<String, ParseError> {
+    let text = render(doc);
+    if parse(&text)? != *doc {
+        return Err(ParseError {
+            line: 0,
+            message: "el tablero cambiaría al escribirlo".into(),
+        });
+    }
+    Ok(text)
+}
+
+fn render(doc: &Doc) -> String {
+    let mut out = String::from("pliego 1");
+    if doc.style != Style::Sketch {
+        let _ = write!(out, " style={}", style_name(doc.style));
+    }
+    out.push('\n');
+    for item in &doc.items {
+        line(&mut out, item);
+        out.push('\n');
+    }
+    out
+}
+
+pub(crate) fn line(out: &mut String, item: &Item) {
+    let quoted = |out: &mut String| {
+        if let Some(label) = &item.label {
+            out.push_str(" \"");
+            for c in label.chars() {
+                match c {
+                    '"' => out.push_str("\\\""),
+                    '\\' => out.push_str("\\\\"),
+                    '\n' => out.push_str("\\n"),
+                    c => out.push(c),
+                }
+            }
+            out.push('"');
+        }
+    };
+    match &item.shape {
+        Shape::Rect { kind, x, y, w, h } => {
+            let name = match kind {
+                RectKind::Box => "box",
+                RectKind::Ellipse => "ellipse",
+                RectKind::Diamond => "diamond",
+                RectKind::Frame => "frame",
+                RectKind::Note => "note",
+            };
+            let _ = write!(out, "{name} {}", item.id);
+            quoted(out);
+            let _ = write!(out, " {x} {y} {w} {h}");
+        }
+        Shape::Text { x, y } => {
+            let _ = write!(out, "text {}", item.id);
+            quoted(out);
+            let _ = write!(out, " {x} {y}");
+        }
+    }
+    let look = &item.look;
+    let base = Look::default();
+    if look.color != base.color {
+        let _ = write!(out, " color={}", color_text(look.color));
+    }
+}
+
+fn color_text(color: Color) -> String {
+    match color {
+        Color::Rgb(rgb) => format!("#{rgb:06x}"),
+        Color::Named(p) => PALETTE
+            .iter()
+            .find(|(_, v)| *v == p)
+            .map(|(n, _)| n.to_string())
+            .unwrap_or_default(),
+    }
+}
+
+fn style_name(style: Style) -> &'static str {
+    match style {
+        Style::Sketch => "sketch",
+        Style::Draw => "draw",
+        Style::Clean => "clean",
+    }
 }

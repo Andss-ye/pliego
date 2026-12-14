@@ -3,5 +3,5 @@
 mod format;
 mod model;
 
-pub use format::{ParseError, parse};
+pub use format::{ParseError, parse, write};
 pub use model::*;
