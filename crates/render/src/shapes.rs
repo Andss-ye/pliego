@@ -1,13 +1,13 @@
 //! Geometría de cada elemento: contornos, rellenos y puntas de flecha en coordenadas del mundo.
 
 use perfect_freehand::{InputPoint, StrokeOptions, get_stroke};
-use pliego_core::{Dash, Doc, End, Head, Item, PathKind, RectKind, Shape, Style};
+use pliego_core::{Dash, Doc, End, Fill, Head, Item, PathKind, RectKind, Shape, Style};
 use roughr::core::{FillStyle, OpSetType, OpType, OptionsBuilder};
 use roughr::generator::Generator;
 use roughr::{Point2D, Srgba};
 use tiny_skia::{Path, PathBuilder, Transform};
 
-use crate::{Op, color, stroke_width};
+use crate::{Op, color, fill_color, stroke_width};
 
 type Pt = (f32, f32);
 
@@ -120,17 +120,43 @@ pub fn build(doc: &Doc, item: &Item) -> Vec<Op> {
                 ],
                 _ => rect(*x, *y, *w, *h),
             };
-            ops.extend(outline_ops(
-                style,
-                &outline,
-                true,
-                *kind == RectKind::Ellipse,
-                seed,
-                look.rough,
-                width,
-                ink,
-                dash,
-            ));
+            let note = *kind == RectKind::Note;
+            if look.fill != Fill::None || note {
+                let fill = fill_color(item);
+                match (style, look.fill) {
+                    (Style::Sketch, Fill::Hachure | Fill::Cross) => {
+                        let fs = if look.fill == Fill::Cross {
+                            FillStyle::CrossHatch
+                        } else {
+                            FillStyle::Hachure
+                        };
+                        ops.extend(rough(
+                            &outline,
+                            *kind == RectKind::Ellipse,
+                            seed,
+                            look.rough,
+                            width,
+                            None,
+                            Some((fill, fs)),
+                            true,
+                        ));
+                    }
+                    _ => ops.push(Op::Fill(polygon(&outline, true), fill, 255)),
+                }
+            }
+            if !note {
+                ops.extend(outline_ops(
+                    style,
+                    &outline,
+                    true,
+                    *kind == RectKind::Ellipse,
+                    seed,
+                    look.rough,
+                    width,
+                    ink,
+                    dash,
+                ));
+            }
             if look.angle != 0.0 {
                 let ts = Transform::from_rotate_at(look.angle, x + w / 2.0, y + h / 2.0);
                 ops = ops.into_iter().filter_map(|op| rotate(op, ts)).collect();
