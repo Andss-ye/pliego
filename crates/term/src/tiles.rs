@@ -6,11 +6,11 @@ use std::fmt::Write as _;
 use std::hash::Hasher as _;
 
 use pliego_core::{Doc, Item, PathKind, Shape};
-use pliego_render::{Renderer, View, bounds, fingerprint};
+use pliego_render::{Glyphs, Renderer, View, bounds, fingerprint};
 use tiny_skia::Pixmap;
 
 use crate::kitty::{self, Place};
-use crate::ui::{self, Overlay};
+use crate::ui::{self, Overlay, UiState};
 
 /// Lado de un mosaico en píxeles.
 pub const TILE: u32 = 256;
@@ -365,6 +365,106 @@ fn put(at: (i64, i64), size: (u32, u32), screen: (u32, u32), cell: (f32, f32), z
         crop: (cx as u32, cy as u32, w as u32, h as u32),
         z,
     }
+}
+
+const UI_ID: u32 = kitty::UI_IDS;
+
+/// La interfaz (barra, panel, menús, burbujas) en imágenes chicas sobre los mosaicos; cada una
+/// se sube solo si cambió.
+#[derive(Default)]
+pub struct UiLayer {
+    last: Option<(UiState, (u32, u32))>,
+    /// Por imagen: huella de sus píxeles y dónde está.
+    slots: Vec<(u64, Place)>,
+}
+
+impl UiLayer {
+    /// Dibuja `ui` en una pantalla de `screen` píxeles y agrega a `out` lo que cambió.
+    pub fn frame(
+        &mut self,
+        ui: &UiState,
+        glyphs: &mut Glyphs,
+        screen: (u32, u32),
+        cell: (f32, f32),
+        out: &mut Vec<u8>,
+    ) {
+        if self.last.as_ref().is_some_and(|(u, s)| u == ui && *s == screen) {
+            return;
+        }
+        self.last = Some((ui.clone(), screen));
+        let rects = merged(ui::regions(ui, glyphs), screen);
+        let mut rgba = Vec::new();
+        for (k, r) in rects.iter().enumerate() {
+            let (x0, y0, x1, y1) = *r;
+            // Cada pieza se dibuja en un lienzo de su tamaño: nunca hay uno de toda la pantalla.
+            let Some(mut pm) = Pixmap::new(x1 - x0, y1 - y0) else {
+                continue;
+            };
+            ui::draw_part(&mut pm, ui, glyphs, (x0 as f32, y0 as f32));
+            rgba.clear();
+            for c in pm.pixels() {
+                let c = c.demultiply();
+                rgba.extend_from_slice(&[c.red(), c.green(), c.blue(), c.alpha()]);
+            }
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            h.write(&rgba);
+            let print = h.finish();
+            let id = UI_ID + k as u32;
+            let at = put((x0 as i64, y0 as i64), (x1 - x0, y1 - y0), screen, cell, 1);
+            let old = self.slots.get(k).copied();
+            if old.map(|o| o.0) != Some(print) {
+                kitty::upload(out, id, &rgba, x1 - x0, y1 - y0);
+            }
+            if old != Some((print, at)) {
+                kitty::place(out, id, at);
+            }
+            if k < self.slots.len() {
+                self.slots[k] = (print, at);
+            } else {
+                self.slots.push((print, at));
+            }
+        }
+        for k in rects.len()..self.slots.len() {
+            kitty::free(out, UI_ID + k as u32);
+        }
+        self.slots.truncate(rects.len());
+    }
+}
+
+/// Une los rectángulos que se tocan (una imagen encima de otra duplicaría la sombra) y los pasa
+/// a píxeles enteros dentro de la pantalla.
+fn merged(rects: Vec<[f32; 4]>, screen: (u32, u32)) -> Vec<(u32, u32, u32, u32)> {
+    let mut out: Vec<Rect> = rects
+        .into_iter()
+        .map(|r| (r[0], r[1], r[0] + r[2], r[1] + r[3]))
+        .collect();
+    let mut joined = true;
+    while joined {
+        joined = false;
+        'outer: for a in 0..out.len() {
+            for b in a + 1..out.len() {
+                let (p, q) = (out[a], out[b]);
+                if p.0 < q.2 && q.0 < p.2 && p.1 < q.3 && q.1 < p.3 {
+                    out[a] = union(p, q);
+                    out.swap_remove(b);
+                    joined = true;
+                    break 'outer;
+                }
+            }
+        }
+    }
+    let clamp = |v: f32, max: u32| (v.max(0.0) as u32).min(max);
+    out.into_iter()
+        .map(|r| {
+            (
+                clamp(r.0.floor(), screen.0),
+                clamp(r.1.floor(), screen.1),
+                clamp(r.2.ceil(), screen.0),
+                clamp(r.3.ceil(), screen.1),
+            )
+        })
+        .filter(|r| r.2 > r.0 && r.3 > r.1)
+        .collect()
 }
 
 #[cfg(test)]

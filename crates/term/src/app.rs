@@ -7,14 +7,14 @@ use std::time::Instant;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEventKind};
 use crossterm::terminal;
 use pliego_core::{Change, Doc, Shape, apply, parse, write};
-use pliego_render::{Renderer, View, board_bounds, extent};
+use pliego_render::{Glyphs, Renderer, View, board_bounds, extent};
 use tiny_skia::Pixmap;
 
 use crate::braille;
 use crate::cli;
 use crate::editor::{Editor, Outcome};
-use crate::tiles::{self, Tiles};
-use crate::ui::{self, Overlay, Tool};
+use crate::tiles::{self, Tiles, UiLayer};
+use crate::ui::{self, Overlay, Tool, UiState};
 
 pub struct App {
     pub path: PathBuf,
@@ -31,6 +31,8 @@ pub struct App {
     pub pixel_mouse: bool,
     /// Sin gráficos Kitty: el tablero va en caracteres Braille y sin barra ni panel.
     pub braille: bool,
+    /// Letra de la interfaz.
+    glyphs: Glyphs,
     pub editor: Editor,
     /// Último texto leído o escrito: un aviso del archivo con este mismo texto es nuestro.
     last_text: String,
@@ -39,6 +41,7 @@ pub struct App {
     cursor: &'static str,
     /// Lo que la terminal ya tiene del tablero y de la interfaz.
     tiles: Tiles,
+    ui_layer: UiLayer,
 }
 
 impl App {
@@ -59,11 +62,13 @@ impl App {
             drag: None,
             pixel_mouse,
             braille: false,
+            glyphs: Glyphs::ui(),
             editor: Editor::default(),
             last_text: String::new(),
             pending: Vec::new(),
             cursor: "default",
             tiles: Tiles::default(),
+            ui_layer: UiLayer::default(),
         }
     }
 
@@ -188,6 +193,16 @@ impl App {
     /// Píxeles de pantalla por punto de interfaz: una celda mide unos 17 puntos de alto.
     fn scale(&self) -> f32 {
         (self.cell.1 / 17.0).max(1.0)
+    }
+
+    fn ui_state(&self) -> UiState {
+        let (w, h) = self.pixels();
+        UiState {
+            width: w as f32,
+            height: h as f32,
+            scale: self.scale(),
+            tool: self.editor.tool,
+        }
     }
 
     pub fn fit(&mut self) {
@@ -385,6 +400,7 @@ impl App {
 
     pub fn draw(&mut self, out: &mut io::Stdout) -> io::Result<()> {
         let overlay = self.overlay();
+        let ui = self.ui_state();
         let scale = self.scale();
         // Mientras se escribe una etiqueta se ve el cursor de texto al final.
         let mut doc = std::borrow::Cow::Borrowed(&self.doc);
@@ -420,6 +436,8 @@ impl App {
             cell: self.cell,
         };
         self.tiles.frame(&frame, &mut self.renderer, &mut bytes);
+        self.ui_layer
+            .frame(&ui, &mut self.glyphs, screen, self.cell, &mut bytes);
         if bytes.len() == 8 {
             return Ok(());
         }
