@@ -4,6 +4,7 @@
 //! desplazar o hacer zoom solo vuelve a pintar esos trazos con otra transformación.
 
 mod glyphs;
+mod hit;
 mod shapes;
 
 use std::collections::HashMap;
@@ -12,6 +13,7 @@ use pliego_core::{Color, Doc, Fill, Item, Palette, RectKind, Shape, Size};
 use tiny_skia::{FillRule, Paint, Path, Pixmap, Stroke, StrokeDash, Transform};
 
 pub use glyphs::Glyphs;
+pub use hit::{extent, hit, hit_except};
 pub use shapes::{bounds, ends};
 
 /// Qué parte del mundo se ve: su esquina superior izquierda y los píxeles por unidad.
