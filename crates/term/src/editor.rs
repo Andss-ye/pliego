@@ -282,6 +282,7 @@ impl Editor {
                 self.selected = doc.items.iter().map(|i| i.id.clone()).collect();
                 Outcome::Redraw
             }
+            KeyCode::Char('d') if ctrl => self.duplicate(doc),
             KeyCode::Delete | KeyCode::Backspace if !self.selected.is_empty() => {
                 let change = Change {
                     remove: std::mem::take(&mut self.selected),
@@ -336,6 +337,33 @@ impl Editor {
             self.undo.remove(0);
         }
         self.redo.clear();
+    }
+
+    pub fn duplicate(&mut self, doc: &mut Doc) -> Outcome {
+        let mut put = Vec::new();
+        let mut taken: Vec<String> = Vec::new();
+        for id in &self.selected {
+            let Some(item) = find(doc, id) else { continue };
+            if matches!(
+                item.shape,
+                Shape::Arrow { from: End::Item(_), .. } | Shape::Arrow { to: End::Item(_), .. }
+            ) {
+                continue;
+            }
+            let mut copy = translated(item, 20.0, 20.0);
+            copy.id = fresh_id(doc, prefix(&item.shape), &taken);
+            taken.push(copy.id.clone());
+            put.push((usize::MAX, copy));
+        }
+        let outcome = self.commit(
+            doc,
+            Change {
+                insert: put,
+                ..Default::default()
+            },
+        );
+        self.selected = taken;
+        outcome
     }
 
     /// Al soltar: una forma de un clic toma su tamaño natural; un trazo muy corto se descarta.
