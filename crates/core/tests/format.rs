@@ -207,3 +207,48 @@ fn write_refuses_what_parse_would_refuse() {
         assert!(write(&doc).is_err(), "{bad:?}");
     }
 }
+
+#[test]
+fn label_color_and_position_round_trip() {
+    let text = "pliego 1\nbox a \"API\" 0 0 100 50 text=red align=top-left\nbox b 0 100 100 50\n";
+    let doc = parse(text).unwrap();
+    assert_eq!(
+        doc.items[0].look.text,
+        Some(pliego_core::Color::Named(pliego_core::Palette::Red))
+    );
+    assert_eq!(doc.items[0].look.align, pliego_core::Align::TOP_LEFT);
+    assert_eq!(doc.items[1].look.align, pliego_core::Align::CENTER);
+    assert_eq!(write(&doc).unwrap(), text);
+    assert!(parse("pliego 1\nbox a 0 0 1 1 align=middle\n").is_err());
+}
+
+#[test]
+fn a_free_label_position_round_trips() {
+    let text = "pliego 1\nbox a \"API\" 0 0 100 50 align=0.3,0.75\n";
+    let doc = parse(text).unwrap();
+    assert_eq!(doc.items[0].look.align, pliego_core::Align { x: 0.3, y: 0.75 });
+    assert_eq!(write(&doc).unwrap(), text);
+}
+
+#[test]
+fn a_label_position_on_a_preset_is_written_by_name_and_center_is_not_written() {
+    let doc = parse("pliego 1\nbox a \"A\" 0 0 1 1 align=0,1\nbox b \"B\" 0 0 1 1 align=0.5,0.5\n").unwrap();
+    let text = write(&doc).unwrap();
+    assert!(text.contains("box a \"A\" 0 0 1 1 align=bottom-left\n"));
+    assert!(text.contains("box b \"B\" 0 0 1 1\n"));
+}
+
+#[test]
+fn a_free_label_position_is_clamped_and_garbage_is_an_error() {
+    let doc = parse("pliego 1\nbox a 0 0 1 1 align=-2,1.5\n").unwrap();
+    assert_eq!(doc.items[0].look.align, pliego_core::Align::BOTTOM_LEFT);
+    for bad in [
+        "align=0.3",
+        "align=a,b",
+        "align=0.1,0.2,0.3",
+        "align=0.3,",
+        "align=nan,0",
+    ] {
+        assert!(parse(&format!("pliego 1\nbox a 0 0 1 1 {bad}\n")).is_err(), "{bad}");
+    }
+}

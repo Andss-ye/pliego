@@ -220,6 +220,8 @@ pub(crate) fn item(tokens: &[Token]) -> Result<Item> {
             }
             "rough" => look.rough = pick(key, value, &[("0", 0), ("1", 1), ("2", 2)])?,
             "angle" => look.angle = number(value)?,
+            "text" => look.text = Some(color(value)?),
+            "align" => look.align = align(key, value)?,
             "head" => {
                 look.head = pick(
                     key,
@@ -335,6 +337,18 @@ fn pick<T: Copy>(key: &str, value: &str, options: &[(&str, T)]) -> Result<T> {
         .find(|(name, _)| *name == value)
         .map(|(_, v)| *v)
         .ok_or_else(|| format!("{key} inválido «{value}»"))
+}
+
+/// Posición del texto: uno de los 9 nombres o dos fracciones `x,y` entre 0 y 1.
+fn align(key: &str, value: &str) -> Result<Align> {
+    if let Some(i) = Align::NAMES.iter().position(|n| *n == value) {
+        return Ok(Align::ALL[i]);
+    }
+    let (x, y) = point(value).map_err(|_| format!("{key} inválido «{value}»"))?;
+    Ok(Align {
+        x: x.clamp(0.0, 1.0),
+        y: y.clamp(0.0, 1.0),
+    })
 }
 
 fn style(value: &str) -> Result<Style> {
@@ -504,6 +518,25 @@ pub(crate) fn line(out: &mut String, item: &Item) {
             Head::Both => "both",
         };
         let _ = write!(out, " head={head}");
+    }
+    if let Some(text) = look.text {
+        let _ = write!(out, " text={}", color_text(text));
+    }
+    // Con a lo sumo 2 decimales: lo que se guarda es lo que se vuelve a leer.
+    let cent = |v: f32| (v * 100.0).round() / 100.0;
+    let align = Align {
+        x: cent(look.align.x),
+        y: cent(look.align.y),
+    };
+    if align != base.align {
+        match align.name() {
+            Some(name) => {
+                let _ = write!(out, " align={name}");
+            }
+            None => {
+                let _ = write!(out, " align={},{}", align.x, align.y);
+            }
+        }
     }
 }
 
