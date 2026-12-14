@@ -75,6 +75,14 @@ pub enum UiAction {
     Font(Font),
     Head(Head),
 }
+
+/// Aviso en una burbuja arriba al centro.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Toast {
+    pub text: String,
+    pub error: bool,
+}
+
 /// Lo que muestra el panel de estilo: el estilo actual y qué secciones aplican.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Panel {
@@ -102,6 +110,7 @@ pub struct UiState {
     pub panel: Option<Panel>,
     /// Opción bajo el mouse, para resaltarla.
     pub hover: Option<UiAction>,
+    pub toast: Option<Toast>,
 }
 
 /// Marcas sobre el tablero, en píxeles de pantalla.
@@ -123,6 +132,7 @@ const ACCENT_BG: u32 = 0xe0e7ff;
 const HOVER_BG: u32 = 0xf1f1f1;
 const BORDER: u32 = 0xe5e5e5;
 const MUTED: u32 = 0x8a8a8a;
+const DANGER: u32 = 0xc92a2a;
 const PALETTE: [(Palette, u32); 8] = [
     (Palette::Black, 0x1e1e1e),
     (Palette::Grey, 0x868e96),
@@ -214,18 +224,38 @@ pub fn draw(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs) {
     for &(r, a) in &l.items {
         item(pixmap, ui, glyphs, r, a);
     }
+    if let Some(t) = &ui.toast {
+        pill(
+            pixmap,
+            glyphs,
+            &t.text,
+            ui.width / 2.0,
+            12.0 * s,
+            s,
+            if t.error { DANGER } else { INK },
+        );
+    }
 }
 
 /// Rectángulos que ocupa la interfaz en pantalla, con su sombra; pueden encimarse.
-pub fn regions(ui: &UiState, _glyphs: &Glyphs) -> Vec<R> {
+pub fn regions(ui: &UiState, glyphs: &Glyphs) -> Vec<R> {
     let l = layout(ui);
     let s = ui.scale;
     let mut out = vec![l.bar];
     out.extend(l.panel);
+    if let Some(t) = &ui.toast {
+        out.push(pill_rect(glyphs, &t.text, ui.width, 12.0 * s, s));
+    }
     let e = 6.0 * s;
     out.into_iter()
         .map(|r| [r[0] - e, r[1] - e, r[2] + 2.0 * e, r[3] + 2.0 * e])
         .collect()
+}
+
+/// Rectángulo de una burbuja de texto centrada en la pantalla de ancho `width`.
+fn pill_rect(glyphs: &Glyphs, text: &str, width: f32, y: f32, s: f32) -> R {
+    let w = (glyphs.width(text, 13.0 * s) + 32.0 * s).min(width - 24.0 * s);
+    [width / 2.0 - w / 2.0, y, w, 40.0 * s]
 }
 
 /// Dibuja una opción: fondo si está activa o bajo el mouse, y su icono o su texto.
@@ -264,6 +294,12 @@ fn item(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs, r: R, a: UiActio
             (1.0, 1.0),
         );
     }
+}
+/// Burbuja de texto centrada en `cx`, con su borde de arriba en `y`.
+fn pill(pm: &mut Pixmap, glyphs: &mut Glyphs, text: &str, cx: f32, y: f32, s: f32, tone: u32) {
+    let r = pill_rect(glyphs, text, cx * 2.0, y, s);
+    card(pm, r, s);
+    text_at(glyphs, pm, text, cx, y + 20.0 * s, 13.0 * s, tone, (0.5, 0.5));
 }
 
 /// Si la opción es la que está activa: la herramienta actual o el valor del panel.
