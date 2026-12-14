@@ -6,4 +6,5 @@ version.workspace = true
 
 [dependencies]
 pliego-core = { version = "0.0.0", path = "../core" }
+roughr = "0.14"
 tiny-skia = "0.12"
