@@ -123,7 +123,7 @@ impl Editor {
                     } else if !self.selected.contains(&id) {
                         self.selected = vec![id];
                     }
-                    let ids = self.selected.clone();
+                    let ids = with_frame_contents(doc, &self.selected);
                     Gesture::Move { from: (x, y), ids }
                 } else {
                     if !shift {
@@ -294,6 +294,28 @@ impl Editor {
                 self.tool = Tool::Select;
                 self.selected.clear();
                 Outcome::Redraw
+            }
+            KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down if !self.selected.is_empty() => {
+                let step = if shift { 10.0 } else { 1.0 };
+                let (dx, dy) = match key.code {
+                    KeyCode::Left => (-step, 0.0),
+                    KeyCode::Right => (step, 0.0),
+                    KeyCode::Up => (0.0, -step),
+                    _ => (0.0, step),
+                };
+                let ids = with_frame_contents(doc, &self.selected);
+                let put = ids
+                    .iter()
+                    .filter_map(|id| find(doc, id))
+                    .map(|i| translated(i, dx, dy))
+                    .collect();
+                self.commit(
+                    doc,
+                    Change {
+                        put,
+                        ..Default::default()
+                    },
+                )
             }
             KeyCode::Char(c) if !ctrl => {
                 self.tool = tool_for(c)?;
@@ -495,6 +517,40 @@ fn toggle(list: &mut Vec<String>, id: &str) {
         }
         None => list.push(id.to_string()),
     }
+}
+
+/// Los ids elegidos más lo que está dentro de los marcos elegidos: un marco lleva su contenido.
+fn with_frame_contents(doc: &Doc, ids: &[String]) -> Vec<String> {
+    let mut out = ids.to_vec();
+    for id in ids {
+        let Some(
+            frame @ Item {
+                shape: Shape::Rect {
+                    kind: RectKind::Frame, ..
+                },
+                ..
+            },
+        ) = find(doc, id)
+        else {
+            continue;
+        };
+        let Some(area) = extent(doc, frame) else { continue };
+        for item in &doc.items {
+            if !out.contains(&item.id)
+                && !matches!(
+                    item.shape,
+                    Shape::Arrow {
+                        from: End::Item(_),
+                        to: End::Item(_)
+                    }
+                )
+                && extent(doc, item).is_some_and(|e| contains(area, e))
+            {
+                out.push(item.id.clone());
+            }
+        }
+    }
+    out
 }
 
 /// Quita del tablero en memoria lo que está bajo (x, y); se guarda al soltar.
@@ -750,6 +806,14 @@ mod tests {
         let mut ed = Editor::default();
         drag(&mut ed, &mut doc, (-10.0, -10.0), (120.0, 70.0));
         assert_eq!(ed.selected, ["a"]);
+    }
+
+    #[test]
+    fn moving_a_frame_carries_what_is_inside() {
+        let mut doc = parse("pliego 1\nframe f -50 -50 300 200\nbox a 0 0 100 50\n").unwrap();
+        let mut ed = Editor::default();
+        drag(&mut ed, &mut doc, (-50.0, 0.0), (-40.0, 0.0));
+        assert!(write(&doc).unwrap().contains("box a 10 0 100 50"));
     }
 
     #[test]

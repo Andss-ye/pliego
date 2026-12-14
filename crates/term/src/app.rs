@@ -237,10 +237,10 @@ impl App {
             KeyCode::Char('-') => self.zoom_at(0.8, cx, cy),
             KeyCode::Char('0') if ctrl => self.zoom_at(1.0 / self.view.zoom, cx, cy),
             KeyCode::Char('f' | 'F' | '!') if !ctrl => self.fit(),
-            KeyCode::Left => self.pan(-step, 0.0),
-            KeyCode::Right => self.pan(step, 0.0),
-            KeyCode::Up => self.pan(0.0, -step),
-            KeyCode::Down => self.pan(0.0, step),
+            KeyCode::Left if self.editor.selected.is_empty() => self.pan(-step, 0.0),
+            KeyCode::Right if self.editor.selected.is_empty() => self.pan(step, 0.0),
+            KeyCode::Up if self.editor.selected.is_empty() => self.pan(0.0, -step),
+            KeyCode::Down if self.editor.selected.is_empty() => self.pan(0.0, step),
             _ => {
                 let outcome = self.editor.key(&mut self.doc, key);
                 return Some(outcome.is_some_and(|o| self.handle(o)));
