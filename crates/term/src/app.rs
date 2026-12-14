@@ -310,6 +310,15 @@ impl App {
         };
         Overlay {
             selected: self.editor.selected.iter().filter_map(item_box).collect(),
+            handles: self
+                .editor
+                .handles(&self.doc)
+                .into_iter()
+                .map(|(x, y)| {
+                    let (sx, sy, ..) = screen((x, y, x, y));
+                    (sx, sy)
+                })
+                .collect(),
             marquee: self.editor.marquee().map(screen),
             ..Default::default()
         }
