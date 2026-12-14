@@ -153,12 +153,26 @@ fn invalid_json_is_an_error_in_spanish() {
 }
 
 #[test]
+fn round_trip_keeps_what_excalidraw_cannot_represent() {
+    let text = include_str!("../../../examples/arquitectura.pliego");
+    let extra = "pliego 1 style=clean\nnote n \"x\" 0 0 40 40 fill=solid\nnote m 0 0 40 40 bg=#fff3bf fill=hachure\nbox s \"y\" 0 0 40 40 fill=semi bg=#abcdef\n";
+    for text in [text, extra] {
+        let doc = parse(text).unwrap();
+        let (back, skipped) = from_excalidraw(&to_excalidraw(&doc)).unwrap();
+        assert_eq!(skipped, 0);
+        assert_eq!(write(&back).unwrap(), write(&doc).unwrap());
+    }
+}
+
+#[test]
 fn solid_without_bg_exports_the_light_tone() {
     let doc = parse("pliego 1\nbox api \"API\" 0 0 160 80 color=blue fill=solid\n").unwrap();
     let file: serde_json::Value = serde_json::from_str(&to_excalidraw(&doc)).unwrap();
     let bg = file["elements"][0]["backgroundColor"].as_str().unwrap();
     assert_ne!(bg, "#1971c2");
     assert_eq!(bg, "#98bfe4");
+    let (back, _) = from_excalidraw(&to_excalidraw(&doc)).unwrap();
+    assert_eq!(write(&back).unwrap(), write(&doc).unwrap());
 }
 
 #[test]
