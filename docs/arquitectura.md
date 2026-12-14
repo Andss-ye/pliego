@@ -2,7 +2,7 @@
 
 ## Repos
 
-- **`pliego`** (público, MIT): el motor y las apps.
+- **`pliego`** (público, AGPL-3.0-or-later, con CLA): el motor y las apps. El CLA permite usar el motor en `pliego-cloud` y vender licencias comerciales.
   - `crates/core`: formato `.pliego`, modelo, edición, posición relativa y `.excalidraw`. Sin entrada ni salida y sin terminal.
   - `crates/render`: dibujo con tiny-skia, estilos y SVG.
   - `crates/term`: la app de terminal.
