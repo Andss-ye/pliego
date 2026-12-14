@@ -178,6 +178,60 @@ pub(crate) fn item(tokens: &[Token]) -> Result<Item> {
         let (key, value) = attr(token)?;
         match key {
             "color" => look.color = color(value)?,
+            "bg" => look.bg = Some(color(value)?),
+            "fill" => {
+                look.fill = pick(
+                    key,
+                    value,
+                    &[
+                        ("none", Fill::None),
+                        ("semi", Fill::Semi),
+                        ("solid", Fill::Solid),
+                        ("hachure", Fill::Hachure),
+                        ("cross", Fill::Cross),
+                    ],
+                )?
+            }
+            "dash" => {
+                look.dash = pick(
+                    key,
+                    value,
+                    &[
+                        ("solid", Dash::Solid),
+                        ("dashed", Dash::Dashed),
+                        ("dotted", Dash::Dotted),
+                    ],
+                )?
+            }
+            "size" => {
+                look.size = pick(
+                    key,
+                    value,
+                    &[("s", Size::S), ("m", Size::M), ("l", Size::L), ("xl", Size::Xl)],
+                )?
+            }
+            "style" => look.style = Some(style(value)?),
+            "font" => {
+                look.font = pick(
+                    key,
+                    value,
+                    &[("hand", Font::Hand), ("sans", Font::Sans), ("mono", Font::Mono)],
+                )?
+            }
+            "rough" => look.rough = pick(key, value, &[("0", 0), ("1", 1), ("2", 2)])?,
+            "angle" => look.angle = number(value)?,
+            "head" => {
+                look.head = pick(
+                    key,
+                    value,
+                    &[
+                        ("none", Head::None),
+                        ("start", Head::Start),
+                        ("end", Head::End),
+                        ("both", Head::Both),
+                    ],
+                )?
+            }
             other => return Err(format!("atributo desconocido «{other}»")),
         }
     }
@@ -400,6 +454,56 @@ pub(crate) fn line(out: &mut String, item: &Item) {
     let base = Look::default();
     if look.color != base.color {
         let _ = write!(out, " color={}", color_text(look.color));
+    }
+    if look.fill != base.fill {
+        let fill = match look.fill {
+            Fill::None => "none",
+            Fill::Semi => "semi",
+            Fill::Solid => "solid",
+            Fill::Hachure => "hachure",
+            Fill::Cross => "cross",
+        };
+        let _ = write!(out, " fill={fill}");
+    }
+    if let Some(bg) = look.bg {
+        let _ = write!(out, " bg={}", color_text(bg));
+    }
+    if look.dash != base.dash {
+        let _ = write!(
+            out,
+            " dash={}",
+            if look.dash == Dash::Dashed { "dashed" } else { "dotted" }
+        );
+    }
+    if look.size != base.size {
+        let size = match look.size {
+            Size::S => "s",
+            Size::M => "m",
+            Size::L => "l",
+            Size::Xl => "xl",
+        };
+        let _ = write!(out, " size={size}");
+    }
+    if let Some(style) = look.style {
+        let _ = write!(out, " style={}", style_name(style));
+    }
+    if look.font != base.font {
+        let _ = write!(out, " font={}", if look.font == Font::Sans { "sans" } else { "mono" });
+    }
+    if look.rough != base.rough {
+        let _ = write!(out, " rough={}", look.rough);
+    }
+    if look.angle != base.angle {
+        let _ = write!(out, " angle={}", look.angle);
+    }
+    if look.head != base.head {
+        let head = match look.head {
+            Head::None => "none",
+            Head::Start => "start",
+            Head::End => "end",
+            Head::Both => "both",
+        };
+        let _ = write!(out, " head={head}");
     }
 }
 

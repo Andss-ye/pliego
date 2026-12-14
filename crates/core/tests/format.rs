@@ -1,4 +1,72 @@
-use pliego_core::{Color, Doc, End, Item, Look, PathKind, RectKind, Shape, parse, write};
+use pliego_core::{
+    Color, Dash, Doc, End, Fill, Head, Item, Look, Palette, PathKind, RectKind, Shape, Size, Style, parse, write,
+};
+
+const SAMPLE: &str = "pliego 1 style=draw
+# arquitectura mínima
+box api \"API Gateway\" 0 0 160 80 color=blue fill=semi
+ellipse db \"Postgres\" 300 0 140 80
+diamond q 120 200 80 80
+arrow a1 api -> db \"SQL\" dash=dashed
+arrow a2 0,300 -> q head=both
+text t1 \"Notas \\\"rápidas\\\"\" 0 140 size=s font=mono
+ink i1 0,200 10,205 20.5,203
+note n1 \"recordar\" 400 200 120 80 bg=#ffe8a3 fill=solid
+";
+
+#[test]
+fn reads_every_kind() {
+    let doc = parse(SAMPLE).unwrap();
+    assert_eq!(doc.style, Style::Draw);
+    let ids: Vec<&str> = doc.items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, ["api", "db", "q", "a1", "a2", "t1", "i1", "n1"]);
+
+    let api = &doc.items[0];
+    assert_eq!(
+        api.shape,
+        Shape::Rect {
+            kind: RectKind::Box,
+            x: 0.0,
+            y: 0.0,
+            w: 160.0,
+            h: 80.0
+        }
+    );
+    assert_eq!(api.label.as_deref(), Some("API Gateway"));
+    assert_eq!(api.look.color, Color::Named(Palette::Blue));
+    assert_eq!(api.look.fill, Fill::Semi);
+
+    assert_eq!(doc.items[2].label, None);
+    assert_eq!(
+        doc.items[3].shape,
+        Shape::Arrow {
+            from: End::Item("api".into()),
+            to: End::Item("db".into())
+        }
+    );
+    assert_eq!(doc.items[3].look.dash, Dash::Dashed);
+    assert_eq!(
+        doc.items[4].shape,
+        Shape::Arrow {
+            from: End::Point(0.0, 300.0),
+            to: End::Item("q".into())
+        }
+    );
+    assert_eq!(doc.items[4].look.head, Head::Both);
+    assert_eq!(doc.items[5].label.as_deref(), Some("Notas \"rápidas\""));
+    assert_eq!(doc.items[5].look.size, Size::S);
+    assert_eq!(doc.items[7].look.bg, Some(Color::Rgb(0xffe8a3)));
+}
+
+#[test]
+fn writes_back_what_it_reads() {
+    let doc = parse(SAMPLE).unwrap();
+    let text = write(&doc).unwrap();
+    assert_eq!(parse(&text).unwrap(), doc);
+    // Los valores por defecto no se escriben: el archivo queda corto.
+    assert!(text.contains("ellipse db \"Postgres\" 300 0 140 80\n"));
+    assert!(!text.contains("dash=solid"));
+}
 
 #[test]
 fn empty_board_is_just_the_header() {
@@ -99,7 +167,25 @@ fn write_refuses_what_parse_would_refuse() {
             rect.clone(),
             None,
             Look {
+                rough: 3,
+                ..Look::default()
+            },
+        ),
+        item(
+            "b",
+            rect.clone(),
+            None,
+            Look {
                 color: Color::Rgb(0x1000000),
+                ..Look::default()
+            },
+        ),
+        item(
+            "b",
+            rect.clone(),
+            None,
+            Look {
+                angle: f32::INFINITY,
                 ..Look::default()
             },
         ),
