@@ -31,6 +31,7 @@ enum Message {
 
 const USAGE: &str = "uso:
   pliego <archivo>            abre el tablero en este panel
+  pliego open <archivo>       lo abre en un panel a la derecha (Rex o cmux)
   pliego add <archivo>        agrega las líneas que llegan por la entrada estándar
   pliego png <archivo> [png]  guarda una imagen del tablero y escribe su ruta
   pliego export <archivo> <salida.png|svg|excalidraw>
@@ -60,6 +61,11 @@ fn main() {
                 eprintln!("pliego: {skipped} elementos sin equivalente (imágenes u otros) no se importaron");
             }
         }),
+        Some("open") => match cli::open(&file(1)) {
+            Ok(true) => Ok(()),
+            Ok(false) => view(file(1)),
+            Err(e) => Err(e),
+        },
         Some(_) => view(file(0)),
     };
     if let Err(e) = result {
