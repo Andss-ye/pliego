@@ -8,6 +8,7 @@ mod editor;
 mod kitty;
 mod tiles;
 mod ui;
+mod update;
 
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -174,6 +175,9 @@ fn run(path: PathBuf, agent: Option<String>) -> io::Result<()> {
     let mut app = App::new(path, pixel_mouse);
     app.braille = braille;
     app.agent = agent.map(|a| cli::Host::from_agent(&a));
+    if let Some(version) = update::start() {
+        app.notify(format!("pliego se actualizó a {version}"));
+    }
     app.reload();
     app.resize();
     app.fit();
