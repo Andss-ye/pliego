@@ -6,6 +6,7 @@
 mod glyphs;
 mod hit;
 mod shapes;
+mod svg;
 
 use std::collections::HashMap;
 
@@ -15,6 +16,7 @@ use tiny_skia::{FillRule, Paint, Path, Pixmap, Stroke, StrokeDash, Transform};
 pub use glyphs::Glyphs;
 pub use hit::{extent, hit, hit_except};
 pub use shapes::{bounds, ends};
+pub use svg::svg;
 
 /// Qué parte del mundo se ve: su esquina superior izquierda y los píxeles por unidad.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -240,6 +242,14 @@ pub fn label_align(item: &Item, x0: f32, y0: f32) -> Option<pliego_core::Align> 
         x: axis(x0, *x, *w, tw, item.look.align.x),
         y: axis(y0, *y, *h, th, item.look.align.y),
     })
+}
+
+/// Caja que ocupa todo el tablero en el mundo, o `None` si está vacío.
+pub fn board_bounds(doc: &Doc) -> Option<(f32, f32, f32, f32)> {
+    doc.items
+        .iter()
+        .filter_map(|item| shapes::bounds(doc, item))
+        .reduce(|a, b| (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3)))
 }
 
 fn paint(pixmap: &mut Pixmap, op: &Op, ts: Transform) {

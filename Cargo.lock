@@ -417,6 +417,7 @@ dependencies = [
  "pliego-core",
  "roughr",
  "tiny-skia",
+ "ttf-parser",
 ]
 
 [[package]]
