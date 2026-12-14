@@ -2,9 +2,10 @@
 //! fijos al tablero. Solo se dibujan y suben los que cambian; mover la vista solo los recoloca.
 
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::hash::Hasher as _;
 
-use pliego_core::Doc;
+use pliego_core::{Doc, Item, PathKind, Shape};
 use pliego_render::{Renderer, View, bounds, fingerprint};
 use tiny_skia::Pixmap;
 
@@ -14,12 +15,24 @@ use crate::ui::{self, Overlay};
 /// Lado de un mosaico en píxeles.
 pub const TILE: u32 = 256;
 const FIRST_ID: u32 = kitty::TILE_IDS;
+/// Puntos del final de un trazo de tinta que todavía cambian cuando el trazo crece.
+const TAIL: usize = 16;
+/// Margen alrededor de la punta de un trazo: su grosor y el suavizado.
+const TAIL_MARGIN: f32 = 32.0;
 
 /// Rectángulo x0, y0, x1, y1.
 type Rect = (f32, f32, f32, f32);
 
 /// Lo que se dibujó de cada elemento en el cuadro anterior.
 struct Seen {
+    print: u64,
+    bounds: Rect,
+    /// En un trazo de tinta: huella de sus primeros puntos y bordes de la punta.
+    tail: Option<Tail>,
+}
+
+struct Tail {
+    kept: usize,
     print: u64,
     bounds: Rect,
 }
@@ -183,10 +196,20 @@ impl Tiles {
             below = &item.id;
             match self.seen.remove(&item.id) {
                 Some(old) if old.print == print => {}
-                Some(old) => dirty.extend([old.bounds, b]),
+                Some(old) => match grown(&old, item) {
+                    Some(tip) => dirty.push(tip),
+                    None => dirty.extend([old.bounds, b]),
+                },
                 None => dirty.push(b),
             }
-            seen.insert(item.id.clone(), Seen { print, bounds: b });
+            seen.insert(
+                item.id.clone(),
+                Seen {
+                    print,
+                    bounds: b,
+                    tail: tail(item),
+                },
+            );
         }
         dirty.extend(self.seen.drain().map(|(_, old)| old.bounds));
         self.seen = seen;
@@ -208,6 +231,67 @@ impl Tiles {
         );
         ui::draw_overlay(&mut self.buf, &moved(f.overlay, shift.0 - ox, shift.1 - oy), f.scale);
     }
+}
+
+/// Si `item` es un trazo de tinta que solo creció desde `old`: la zona de su punta.
+fn grown(old: &Seen, item: &Item) -> Option<Rect> {
+    let tail = old.tail.as_ref()?;
+    let Shape::Path { points, .. } = &item.shape else {
+        return None;
+    };
+    if points.len() < tail.kept || prefix(item, tail.kept) != tail.print {
+        return None;
+    }
+    Some(union(tail.bounds, around(&points[tail.kept.saturating_sub(1)..])))
+}
+
+fn tail(item: &Item) -> Option<Tail> {
+    let Shape::Path {
+        kind: PathKind::Ink,
+        points,
+    } = &item.shape
+    else {
+        return None;
+    };
+    let kept = points.len().saturating_sub(TAIL);
+    Some(Tail {
+        kept,
+        print: prefix(item, kept),
+        bounds: around(&points[kept.saturating_sub(1)..]),
+    })
+}
+
+/// Huella del trazo sin sus puntos desde `kept`.
+fn prefix(item: &Item, kept: usize) -> u64 {
+    struct Feed(std::collections::hash_map::DefaultHasher);
+    impl std::fmt::Write for Feed {
+        fn write_str(&mut self, s: &str) -> std::fmt::Result {
+            self.0.write(s.as_bytes());
+            Ok(())
+        }
+    }
+    let mut feed = Feed(Default::default());
+    if let Shape::Path { points, .. } = &item.shape {
+        let _ = write!(feed, "{:?}{:?}", item.look, &points[..kept.min(points.len())]);
+    }
+    feed.0.finish()
+}
+
+/// Bordes de unos puntos con el margen de la punta de un trazo.
+fn around(points: &[(f32, f32)]) -> Rect {
+    let b = points.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, p| {
+        (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1))
+    });
+    (
+        b.0 - TAIL_MARGIN,
+        b.1 - TAIL_MARGIN,
+        b.2 + TAIL_MARGIN,
+        b.3 + TAIL_MARGIN,
+    )
+}
+
+fn union(a: Rect, b: Rect) -> Rect {
+    (a.0.min(b.0), a.1.min(b.1), a.2.max(b.2), a.3.max(b.3))
 }
 
 fn scaled(r: Rect, z: f32) -> Rect {
@@ -350,6 +434,30 @@ mod tests {
                 "zoom {zoom}: {off} píxeles distintos, el peor por {worst}"
             );
         }
+    }
+
+    #[test]
+    fn a_growing_ink_stroke_redraws_only_around_its_tip() {
+        let o = Overlay::default();
+        let pts = |n: usize| {
+            (0..n)
+                .map(|k| format!("{},{}", 10 + k * 9, 40))
+                .collect::<Vec<_>>()
+                .join(" ")
+        };
+        let mut tiles = Tiles::default();
+        let mut r = Renderer::default();
+        let mut out = Vec::new();
+        let doc = parse(&format!("pliego 1\nink i {}\n", pts(100))).unwrap();
+        tiles.frame(&frame(&doc, at(0.0, 0.0), &o), &mut r, &mut out);
+        let doc = parse(&format!("pliego 1\nink i {}\n", pts(102))).unwrap();
+        let mut drawn = tiles.frame(&frame(&doc, at(0.0, 0.0), &o), &mut r, &mut out);
+        drawn.sort();
+        assert_eq!(
+            drawn,
+            vec![(2, 0), (3, 0)],
+            "el trazo cruza 4 mosaicos y solo cambia la punta"
+        );
     }
 
     #[test]
