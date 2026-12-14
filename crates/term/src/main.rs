@@ -114,7 +114,7 @@ fn run(path: PathBuf) -> io::Result<()> {
         previous(info);
     }));
 
-    let mut app = App::new(path);
+    let mut app = App::new(path, false);
     app.braille = true;
     app.reload();
     app.resize();
@@ -137,6 +137,9 @@ fn run(path: PathBuf) -> io::Result<()> {
                     Some(false) => {}
                     None => quit = true,
                 },
+                Message::Input(Event::Mouse(mouse)) => {
+                    dirty |= app.mouse(mouse.kind, mouse.column, mouse.row, mouse.modifiers);
+                }
                 _ => {}
             }
         }
