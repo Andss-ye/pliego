@@ -4,7 +4,15 @@
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
 
-use pliego_core::add as add_lines;
+use pliego_core::excalidraw::{from_excalidraw, to_excalidraw};
+use pliego_core::{Doc, End, Shape, add as add_lines, parse};
+use pliego_render::{Renderer, View, board_bounds, ends, svg};
+use tiny_skia::Pixmap;
+
+/// Margen alrededor del dibujo en la imagen exportada.
+const MARGIN: f32 = 20.0;
+/// Lado máximo de la imagen exportada, en píxeles.
+const MAX_SIDE: f32 = 4096.0;
 
 /// Cambia el archivo con `change` sin pisar lo que otro escriba a la vez: si el archivo
 /// cambió entre leerlo y escribirlo, se vuelve a aplicar sobre el texto nuevo.
@@ -58,6 +66,98 @@ pub fn add(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// `pliego png <archivo> [salida]`: dibuja el tablero entero y devuelve la ruta de la imagen.
+pub fn png(path: &Path, out: Option<PathBuf>) -> Result<PathBuf, String> {
+    let doc = read_doc(path)?;
+    let out = out.unwrap_or_else(|| {
+        let stem = path.file_stem().unwrap_or_default().to_string_lossy();
+        std::env::temp_dir().join(format!("pliego-{stem}.png"))
+    });
+    save_png(&doc, None, &out)?;
+    Ok(out)
+}
+
+fn read_doc(path: &Path) -> Result<Doc, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("no se pudo leer {}: {e}", path.display()))?;
+    parse(&text).map_err(|e| e.to_string())
+}
+
+/// Solo los elementos `only`, o todo el tablero. Una flecha elegida que apunta a algo
+/// que no se eligió queda fija donde está, para no perderla.
+fn subset(full: &Doc, only: Option<&[String]>) -> Doc {
+    let mut doc = full.clone();
+    let Some(ids) = only else { return doc };
+    doc.items.retain(|i| ids.contains(&i.id));
+    for item in &mut doc.items {
+        let Some((a, b)) = ends(full, item) else { continue };
+        if let Shape::Arrow { from, to } = &mut item.shape {
+            for (end, at) in [(from, a), (to, b)] {
+                if matches!(end, End::Item(id) if !ids.contains(id)) {
+                    *end = End::Point(at.0, at.1);
+                }
+            }
+        }
+    }
+    doc
+}
+
+/// Dibuja el tablero (o solo `only`) en una imagen del tamaño del dibujo más un margen.
+fn render_png(doc: &Doc, only: Option<&[String]>) -> Result<Pixmap, String> {
+    let doc = subset(doc, only);
+    let (x0, y0, x1, y1) = board_bounds(&doc).unwrap_or((0.0, 0.0, 1.0, 1.0));
+    let (w, h) = (x1 - x0 + 2.0 * MARGIN, y1 - y0 + 2.0 * MARGIN);
+    let zoom = (MAX_SIDE / w).min(MAX_SIDE / h).min(1.0);
+    let mut pixmap =
+        Pixmap::new((w * zoom).ceil() as u32, (h * zoom).ceil() as u32).ok_or("el tablero no tiene tamaño")?;
+    let view = View {
+        x: x0 - MARGIN,
+        y: y0 - MARGIN,
+        zoom,
+    };
+    Renderer::default().render(&doc, &mut pixmap, view);
+    Ok(pixmap)
+}
+
+fn save_png(doc: &Doc, only: Option<&[String]>, out: &Path) -> Result<(), String> {
+    render_png(doc, only)?
+        .save_png(out)
+        .map_err(|e| format!("no se pudo guardar {}: {e}", out.display()))
+}
+
+/// Guarda el tablero como PNG, SVG o `.excalidraw` según la extensión de `out`.
+pub fn export(doc: &Doc, out: &Path) -> Result<(), String> {
+    let write =
+        |text: String| std::fs::write(out, text).map_err(|e| format!("no se pudo guardar {}: {e}", out.display()));
+    match out.extension().and_then(|e| e.to_str()) {
+        Some("png") => save_png(doc, None, out),
+        Some("svg") => write(svg(doc, None).ok_or("el tablero está vacío")?),
+        Some("excalidraw") => write(to_excalidraw(doc)),
+        Some("pliego") => write(pliego_core::write(doc).map_err(|e| e.to_string())?),
+        _ => Err(format!(
+            "formato desconocido: {} (usa .png, .svg, .excalidraw o .pliego)",
+            out.display()
+        )),
+    }
+}
+
+/// `pliego export <archivo> <salida>`.
+pub fn export_file(path: &Path, out: &Path) -> Result<(), String> {
+    export(&read_doc(path)?, out)
+}
+
+/// `pliego import <a.excalidraw> [b.pliego]`: escribe el tablero y dice cuántos elementos se saltaron.
+pub fn import(path: &Path, out: Option<PathBuf>) -> Result<(PathBuf, usize), String> {
+    let json = std::fs::read_to_string(path).map_err(|e| format!("no se pudo leer {}: {e}", path.display()))?;
+    let (doc, skipped) = from_excalidraw(&json)?;
+    let out = out.unwrap_or_else(|| path.with_extension("pliego"));
+    if out.exists() {
+        return Err(format!("{} ya existe: elige otra salida", out.display()));
+    }
+    let text = pliego_core::write(&doc).map_err(|e| e.to_string())?;
+    std::fs::write(&out, text).map_err(|e| format!("no se pudo guardar {}: {e}", out.display()))?;
+    Ok((out, skipped))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,9 +200,19 @@ mod tests {
         .unwrap_err();
         assert!(err.contains("error"), "{err}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "pliego 1\nbox roto\n");
+        assert!(png(&path, None).is_err());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
+    #[test]
+    fn png_draws_the_whole_board() {
+        let path = scratch("png");
+        std::fs::write(&path, "pliego 1\nbox a \"A\" 0 0 160 80\n").unwrap();
+        let out = png(&path, Some(path.with_extension("png"))).unwrap();
+        let image = Pixmap::load_png(&out).unwrap();
+        assert_eq!((image.width(), image.height()), (240, 200));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
     #[test]
     fn saving_through_a_symlink_keeps_the_link() {
         let path = scratch("link");
@@ -124,5 +234,17 @@ mod tests {
         let path = Path::new("/tmp/x/t.pliego");
         assert_ne!(temporary(path), temporary(path));
         assert_eq!(temporary(path).parent(), path.parent());
+    }
+
+    #[test]
+    fn a_selected_arrow_keeps_its_place_without_its_shapes() {
+        let doc = parse("pliego 1\nbox a 0 0 100 50\nbox b 300 0 100 50\narrow x a -> b\n").unwrap();
+        let only = subset(&doc, Some(&["x".to_string()]));
+        assert_eq!(only.items.len(), 1);
+        let Shape::Arrow { from, to } = &only.items[0].shape else {
+            panic!()
+        };
+        assert!(matches!(from, End::Point(x, _) if *x >= 100.0));
+        assert!(matches!(to, End::Point(x, _) if *x <= 300.0));
     }
 }
