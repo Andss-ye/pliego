@@ -3,7 +3,7 @@
 use std::io::{self, Write as _};
 use std::path::PathBuf;
 
-use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseEventKind};
 use crossterm::terminal;
 use pliego_core::{Doc, parse};
 use pliego_render::{Renderer, View, board_bounds};
@@ -21,6 +21,8 @@ pub struct App {
     pub pixmap: Option<Pixmap>,
     pub cell: (f32, f32),
     pub size: (u16, u16),
+    /// La terminal manda la posición del mouse en píxeles (modo 1016), no en celdas.
+    pub pixel_mouse: bool,
     /// Sin gráficos Kitty: el tablero va en caracteres Braille y sin barra ni panel.
     pub braille: bool,
     pub editor: Editor,
@@ -29,7 +31,7 @@ pub struct App {
 }
 
 impl App {
-    pub fn new(path: PathBuf) -> Self {
+    pub fn new(path: PathBuf, pixel_mouse: bool) -> Self {
         App {
             path,
             doc: Doc::default(),
@@ -43,6 +45,7 @@ impl App {
             pixmap: None,
             cell: (8.0, 16.0),
             size: (0, 0),
+            pixel_mouse,
             braille: false,
             editor: Editor::default(),
             last_text: String::new(),
@@ -93,6 +96,11 @@ impl App {
         )
     }
 
+    /// Píxeles de pantalla por punto de interfaz: una celda mide unos 17 puntos de alto.
+    fn scale(&self) -> f32 {
+        (self.cell.1 / 17.0).max(1.0)
+    }
+
     pub fn fit(&mut self) {
         let (w, h) = self.pixels();
         let Some((x0, y0, x1, y1)) = board_bounds(&self.doc) else {
@@ -109,6 +117,23 @@ impl App {
         self.view = View { x, y, zoom };
     }
 
+    /// Acerca o aleja manteniendo quieto el punto (px, py) de la pantalla.
+    fn zoom_at(&mut self, factor: f32, px: f32, py: f32) {
+        let zoom = (self.view.zoom * factor).clamp(0.1, 8.0);
+        let wx = self.view.x + px / self.view.zoom;
+        let wy = self.view.y + py / self.view.zoom;
+        self.view = View {
+            x: wx - px / zoom,
+            y: wy - py / zoom,
+            zoom,
+        };
+    }
+
+    fn pan(&mut self, dx: f32, dy: f32) {
+        self.view.x += dx / self.view.zoom;
+        self.view.y += dy / self.view.zoom;
+    }
+
     /// `None` para salir, `Some(true)` si hay que volver a dibujar.
     pub fn key(&mut self, key: KeyEvent) -> Option<bool> {
         let ctrl = crate::editor::primary(key.modifiers, self.editor.mac);
@@ -118,7 +143,56 @@ impl App {
         if quit {
             return None;
         }
-        Some(false)
+        let (w, h) = self.pixels();
+        let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
+        let step = 60.0 * self.scale();
+        match key.code {
+            KeyCode::Char('+' | '=') => self.zoom_at(1.25, cx, cy),
+            KeyCode::Char('-') => self.zoom_at(0.8, cx, cy),
+            KeyCode::Char('0') if ctrl => self.zoom_at(1.0 / self.view.zoom, cx, cy),
+            KeyCode::Char('f' | 'F' | '!') if !ctrl => self.fit(),
+            KeyCode::Left => self.pan(-step, 0.0),
+            KeyCode::Right => self.pan(step, 0.0),
+            KeyCode::Up => self.pan(0.0, -step),
+            KeyCode::Down => self.pan(0.0, step),
+            _ => return Some(false),
+        }
+        Some(true)
+    }
+
+    pub fn mouse(&mut self, kind: MouseEventKind, column: u16, row: u16, modifiers: KeyModifiers) -> bool {
+        let (px, py) = if self.pixel_mouse {
+            (column as f32, row as f32)
+        } else {
+            (column as f32 * self.cell.0, row as f32 * self.cell.1)
+        };
+        // Cada paso de la rueda es pequeño: el trackpad manda muchos y el movimiento queda continuo.
+        let step = self.cell.1;
+        // La rueda no trae ⌘: en macOS el zoom es ⌥ o Ctrl + rueda; en Linux y Windows, Ctrl.
+        let zoom =
+            modifiers.contains(KeyModifiers::CONTROL) || (self.editor.mac && modifiers.contains(KeyModifiers::ALT));
+        let shift = modifiers.contains(KeyModifiers::SHIFT);
+        match kind {
+            MouseEventKind::ScrollUp if zoom => self.zoom(1.05, px, py),
+            MouseEventKind::ScrollDown if zoom => self.zoom(1.0 / 1.05, px, py),
+            MouseEventKind::ScrollUp if shift => self.scroll(-step, 0.0),
+            MouseEventKind::ScrollDown if shift => self.scroll(step, 0.0),
+            MouseEventKind::ScrollUp => self.scroll(0.0, -step),
+            MouseEventKind::ScrollDown => self.scroll(0.0, step),
+            MouseEventKind::ScrollLeft => self.scroll(-step, 0.0),
+            MouseEventKind::ScrollRight => self.scroll(step, 0.0),
+            _ => false,
+        }
+    }
+
+    fn zoom(&mut self, factor: f32, px: f32, py: f32) -> bool {
+        self.zoom_at(factor, px, py);
+        true
+    }
+
+    fn scroll(&mut self, dx: f32, dy: f32) -> bool {
+        self.pan(dx, dy);
+        true
     }
 
     pub fn draw(&mut self, out: &mut io::Stdout) -> io::Result<()> {
@@ -143,9 +217,28 @@ mod tests {
     use crossterm::event::KeyModifiers;
 
     fn app() -> App {
-        let mut app = App::new(PathBuf::from("x.pliego"));
+        let mut app = App::new(PathBuf::from("x.pliego"), true);
         app.view.zoom = 2.0;
         app
+    }
+
+    fn press(app: &mut App, code: KeyCode) -> Option<bool> {
+        app.key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn f_and_shift_1_fit_the_whole_board() {
+        for key in ['f', '!'] {
+            let mut app = app();
+            app.doc = parse("pliego 1\nbox a 0 0 100 50\n").unwrap();
+            app.view = View {
+                x: 5000.0,
+                y: 5000.0,
+                zoom: 1.0,
+            };
+            press(&mut app, KeyCode::Char(key));
+            assert!(app.view.x < 100.0, "tecla {key}");
+        }
     }
 
     #[test]
@@ -161,5 +254,24 @@ mod tests {
                 .is_none(),
             "Ctrl+C sí sale"
         );
+    }
+
+    #[test]
+    fn option_wheel_zooms_on_mac_and_pans_elsewhere() {
+        let mut app = app();
+        app.editor.mac = true;
+        let zoom = app.view.zoom;
+        app.mouse(MouseEventKind::ScrollUp, 100, 100, KeyModifiers::ALT);
+        assert!(app.view.zoom > zoom, "⌥+rueda hace zoom en Mac");
+        app.mouse(MouseEventKind::ScrollUp, 100, 100, KeyModifiers::CONTROL);
+        assert!(app.view.zoom > zoom * 1.06, "Ctrl+rueda también");
+        let mut app = super::tests::app();
+        app.editor.mac = false;
+        let (zoom, y) = (app.view.zoom, app.view.y);
+        app.mouse(MouseEventKind::ScrollUp, 100, 100, KeyModifiers::ALT);
+        assert_eq!(app.view.zoom, zoom, "Alt+rueda no hace zoom en Linux");
+        assert_ne!(app.view.y, y, "mueve el tablero");
+        app.mouse(MouseEventKind::ScrollUp, 100, 100, KeyModifiers::CONTROL);
+        assert!(app.view.zoom > zoom);
     }
 }
