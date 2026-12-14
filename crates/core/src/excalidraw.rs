@@ -1,6 +1,6 @@
 //! Conversión entre el tablero y el JSON de Excalidraw (`.excalidraw`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value, json};
 
@@ -66,6 +66,64 @@ fn text_box(text: &str, font: f64) -> (f64, f64) {
         cols as f64 * font * 0.6,
         text.split('\n').count() as f64 * font * LINE_HEIGHT,
     )
+}
+
+fn path_bounds(points: &[(f32, f32)]) -> Geom {
+    let xs = points.iter().map(|p| f64::from(p.0));
+    let ys = points.iter().map(|p| f64::from(p.1));
+    let (x0, x1) = xs.fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    let (y0, y1) = ys.fold((f64::MAX, f64::MIN), |(lo, hi), v| (lo.min(v), hi.max(v)));
+    if points.is_empty() {
+        (0.0, 0.0, 0.0, 0.0)
+    } else {
+        (x0, y0, x1 - x0, y1 - y0)
+    }
+}
+
+fn bounds(item: &Item) -> Option<Geom> {
+    match &item.shape {
+        Shape::Rect { x, y, w, h, .. } => Some((f64::from(*x), f64::from(*y), f64::from(*w), f64::from(*h))),
+        Shape::Text { x, y } => {
+            let (w, h) = text_box(
+                item.label.as_deref().unwrap_or(""),
+                FONT_SIZES[size_index(item.look.size)],
+            );
+            Some((f64::from(*x), f64::from(*y), w, h))
+        }
+        Shape::Path { points, .. } => Some(path_bounds(points)),
+        Shape::Arrow { .. } => None,
+    }
+}
+
+/// Las flechas solo se unen a figuras y textos.
+fn bindable(item: &Item) -> bool {
+    matches!(item.shape, Shape::Rect { .. } | Shape::Text { .. })
+}
+
+/// Punto del borde de la figura por donde sale una flecha que va hacia `toward`.
+fn edge(item: &Item, own: (f64, f64), toward: (f64, f64)) -> (f64, f64) {
+    let Some((x, y, w, h)) = bounds(item).filter(|_| bindable(item)) else {
+        return own;
+    };
+    let (cx, cy) = (x + w / 2.0, y + h / 2.0);
+    let (dx, dy) = (toward.0 - cx, toward.1 - cy);
+    let (a, b) = (w / 2.0, h / 2.0);
+    let k = match item.shape {
+        Shape::Rect {
+            kind: RectKind::Ellipse,
+            ..
+        } => ((dx / a).powi(2) + (dy / b).powi(2)).sqrt(),
+        Shape::Rect {
+            kind: RectKind::Diamond,
+            ..
+        } => dx.abs() / a + dy.abs() / b,
+        _ => (dx.abs() / a).max(dy.abs() / b),
+    };
+    if k.is_finite() && k > 0.0 {
+        (cx + dx / k, cy + dy / k)
+    } else {
+        (cx, cy)
+    }
 }
 
 fn object(value: Value) -> Obj {
@@ -155,7 +213,23 @@ fn fresh(used: &mut HashSet<String>, base: &str) -> String {
 
 /// Escribe el tablero como un archivo `.excalidraw` completo.
 pub fn to_excalidraw(doc: &Doc) -> String {
+    let by_id: HashMap<&str, &Item> = doc.items.iter().map(|i| (i.id.as_str(), i)).collect();
     let mut used: HashSet<String> = doc.items.iter().map(|i| i.id.clone()).collect();
+    let mut arrows_of: HashMap<&str, Vec<&str>> = HashMap::new();
+    for item in &doc.items {
+        if let Shape::Arrow { from, to } = &item.shape {
+            for end in [from, to] {
+                if let End::Item(target) = end
+                    && by_id.get(target.as_str()).is_some_and(|i| bindable(i))
+                {
+                    let list = arrows_of.entry(target.as_str()).or_default();
+                    if list.last() != Some(&item.id.as_str()) {
+                        list.push(&item.id);
+                    }
+                }
+            }
+        }
+    }
 
     let mut elements = Vec::new();
     for item in &doc.items {
@@ -166,7 +240,10 @@ pub fn to_excalidraw(doc: &Doc) -> String {
             _ => false,
         };
         let label_id = has_label.then(|| fresh(&mut used, &item.id));
-        let bound: Vec<Value> = label_id.iter().map(|l| json!({"id": l, "type": "text"})).collect();
+        let mut bound: Vec<Value> = label_id.iter().map(|l| json!({"id": l, "type": "text"})).collect();
+        for arrow in arrows_of.get(item.id.as_str()).into_iter().flatten() {
+            bound.push(json!({"id": arrow, "type": "arrow"}));
+        }
 
         let (mut el, geom) = match &item.shape {
             Shape::Rect { kind, x, y, w, h } => {
@@ -195,7 +272,67 @@ pub fn to_excalidraw(doc: &Doc) -> String {
                 let g = (f64::from(*x), f64::from(*y), w, h);
                 (text_element(&item.id, text, look, None, g, ("left", "top")), g)
             }
-            Shape::Path { .. } | Shape::Arrow { .. } => continue,
+            Shape::Path { kind, points } => {
+                let g = path_bounds(points);
+                let (x0, y0) = points.first().map_or((0.0, 0.0), |p| (f64::from(p.0), f64::from(p.1)));
+                let name = if *kind == PathKind::Line { "line" } else { "freedraw" };
+                let mut el = common(&item.id, name, (x0, y0, g.2, g.3), look, look.color, fill_of(look));
+                let relative: Vec<_> = points
+                    .iter()
+                    .map(|p| [f64::from(p.0) - x0, f64::from(p.1) - y0])
+                    .collect();
+                el.insert("points".into(), json!(relative));
+                el.insert("lastCommittedPoint".into(), Value::Null);
+                if *kind == PathKind::Line {
+                    for key in ["startBinding", "endBinding", "startArrowhead", "endArrowhead"] {
+                        el.insert(key.into(), Value::Null);
+                    }
+                } else {
+                    el.insert("pressures".into(), json!([]));
+                    el.insert("simulatePressure".into(), json!(true));
+                }
+                (el, g)
+            }
+            Shape::Arrow { from, to } => {
+                let center = |end: &End| match end {
+                    End::Point(x, y) => (f64::from(*x), f64::from(*y)),
+                    End::Item(id) => by_id
+                        .get(id.as_str())
+                        .and_then(|i| bounds(i))
+                        .map_or((0.0, 0.0), |(x, y, w, h)| (x + w / 2.0, y + h / 2.0)),
+                };
+                let (cf, ct) = (center(from), center(to));
+                let anchor = |end: &End, own, toward| match end {
+                    End::Item(id) => by_id.get(id.as_str()).map_or(own, |i| edge(i, own, toward)),
+                    End::Point(..) => own,
+                };
+                let (start, finish) = (anchor(from, cf, ct), anchor(to, ct, cf));
+                let (dx, dy) = (finish.0 - start.0, finish.1 - start.1);
+                let g = (start.0, start.1, dx.abs(), dy.abs());
+                let binding = |end: &End| match end {
+                    End::Item(id) if by_id.get(id.as_str()).is_some_and(|i| bindable(i)) => {
+                        json!({"elementId": id, "focus": 0, "gap": 1})
+                    }
+                    _ => Value::Null,
+                };
+                let (at_start, at_end) = match look.head {
+                    Head::None => (false, false),
+                    Head::Start => (true, false),
+                    Head::End => (false, true),
+                    Head::Both => (true, true),
+                };
+                let head = |on: bool| if on { json!("arrow") } else { Value::Null };
+                let mut el = common(&item.id, "arrow", g, look, look.color, fill_of(look));
+                el.insert("roundness".into(), json!({"type": 2}));
+                el.insert("points".into(), json!([[0.0, 0.0], [dx, dy]]));
+                el.insert("lastCommittedPoint".into(), Value::Null);
+                el.insert("startBinding".into(), binding(from));
+                el.insert("endBinding".into(), binding(to));
+                el.insert("startArrowhead".into(), head(at_start));
+                el.insert("endArrowhead".into(), head(at_end));
+                el.insert("elbowed".into(), json!(false));
+                (el, g)
+            }
         };
         el.insert(
             "boundElements".into(),
