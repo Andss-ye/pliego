@@ -142,7 +142,10 @@ fn label_spec<'a>(doc: &Doc, item: &'a Item) -> Option<Label<'a>> {
             palette(Palette::Grey),
             (0.0, 0.0),
         )),
-        Shape::Rect { x, y, w, h, .. } => Some(plain(x + w / 2.0, y + h / 2.0, size, color, (0.5, 0.5))),
+        Shape::Rect { x, y, w, h, .. } => {
+            let (px, py) = rect_anchor((*x, *y, *w, *h), item.look.align);
+            Some(plain(px, py, size, color, label_anchor(item.look.align)))
+        }
         Shape::Text { x, y } => Some(plain(*x, *y, size, color, (0.0, 0.0))),
         Shape::Arrow { .. } => {
             let ((ax, ay), (bx, by)) = shapes::ends(doc, item)?;
@@ -153,6 +156,79 @@ fn label_spec<'a>(doc: &Doc, item: &'a Item) -> Option<Label<'a>> {
         }
         Shape::Path { .. } => None,
     }
+}
+
+/// Margen entre el texto y el borde de la figura.
+const LABEL_MARGIN: f32 = 12.0;
+
+/// Punto de la caja del texto que se ancla a la figura, como fracción de su ancho y su alto.
+pub fn label_anchor(align: pliego_core::Align) -> (f32, f32) {
+    (align.x, align.y)
+}
+
+/// Punto del mundo donde se ancla el texto de una figura (x, y, ancho, alto): la fracción `align`
+/// del área que deja el margen. Con el ancla en la misma fracción de la caja, el texto cabe entero.
+fn rect_anchor((x, y, w, h): (f32, f32, f32, f32), align: pliego_core::Align) -> (f32, f32) {
+    let m = LABEL_MARGIN;
+    (
+        x + m + (w - 2.0 * m).max(0.0) * align.x,
+        y + m + (h - 2.0 * m).max(0.0) * align.y,
+    )
+}
+
+/// Ancho y alto del texto de una figura, medidos con la misma fuente y el mismo interlineado que al dibujar.
+fn label_size(text: &str, size: f32) -> (f32, f32) {
+    static GLYPHS: std::sync::OnceLock<Glyphs> = std::sync::OnceLock::new();
+    let glyphs = GLYPHS.get_or_init(Glyphs::default);
+    let w = text.split('\n').map(|l| glyphs.width(l, size)).fold(0.0, f32::max);
+    (w, size * 1.25 * text.split('\n').count() as f32)
+}
+
+/// Recuadro del texto de una figura en el mundo (x0, y0, x1, y1); `None` sin texto o en un marco.
+pub fn label_box(item: &Item) -> Option<(f32, f32, f32, f32)> {
+    let Shape::Rect { kind, x, y, w, h } = &item.shape else {
+        return None;
+    };
+    if *kind == RectKind::Frame {
+        return None;
+    }
+    let (tw, th) = label_size(item.label.as_deref()?, font_size(item.look.size));
+    let (px, py) = rect_anchor((*x, *y, *w, *h), item.look.align);
+    let (ax, ay) = label_anchor(item.look.align);
+    let (x0, y0) = (px - tw * ax, py - th * ay);
+    Some((x0, y0, x0 + tw, y0 + th))
+}
+
+/// Si el texto de una figura tiene lugar para moverse dentro de ella en algún eje.
+pub fn label_movable(item: &Item) -> bool {
+    let (Some((x0, y0, x1, y1)), Shape::Rect { w, h, .. }) = (label_box(item), &item.shape) else {
+        return false;
+    };
+    w - 2.0 * LABEL_MARGIN > x1 - x0 || h - 2.0 * LABEL_MARGIN > y1 - y0
+}
+
+/// Posición que deja la esquina superior izquierda del texto en (x0, y0), sin salirse de la figura.
+/// En un eje donde el texto ya no cabe, la fracción no cambia. `None` en un marco: su título no se mueve.
+pub fn label_align(item: &Item, x0: f32, y0: f32) -> Option<pliego_core::Align> {
+    let Shape::Rect { kind, x, y, w, h } = &item.shape else {
+        return None;
+    };
+    if *kind == RectKind::Frame {
+        return None;
+    }
+    let (tw, th) = label_size(item.label.as_deref()?, font_size(item.look.size));
+    let axis = |v: f32, start: f32, len: f32, text: f32, now: f32| {
+        let free = len - 2.0 * LABEL_MARGIN - text;
+        if free <= 0.0 {
+            now
+        } else {
+            ((v - start - LABEL_MARGIN) / free).clamp(0.0, 1.0)
+        }
+    };
+    Some(pliego_core::Align {
+        x: axis(x0, *x, *w, tw, item.look.align.x),
+        y: axis(y0, *y, *h, th, item.look.align.y),
+    })
 }
 
 fn paint(pixmap: &mut Pixmap, op: &Op, ts: Transform) {
