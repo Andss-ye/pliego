@@ -29,6 +29,8 @@ pub struct App {
     pub drag: Option<(f32, f32)>,
     /// La terminal manda la posición del mouse en píxeles (modo 1016), no en celdas.
     pub pixel_mouse: bool,
+    /// Aviso corto en la burbuja hasta la próxima tecla o hasta `notice_until`.
+    pub notice: Option<String>,
     /// Sin gráficos Kitty: el tablero va en caracteres Braille y sin barra ni panel.
     pub braille: bool,
     /// Letra de la interfaz.
@@ -42,6 +44,8 @@ pub struct App {
     last_text: String,
     /// Cambios que no se pudieron guardar (el archivo tenía un error); se reintentan.
     pending: Vec<Change>,
+    /// Se pulsó q con cambios sin guardar: la próxima q sale igual.
+    quit_armed: bool,
     cursor: &'static str,
     /// Lo que la terminal ya tiene del tablero y de la interfaz.
     tiles: Tiles,
@@ -65,6 +69,7 @@ impl App {
             size: (0, 0),
             drag: None,
             pixel_mouse,
+            notice: None,
             braille: false,
             glyphs: Glyphs::ui(),
             editor: Editor::default(),
@@ -72,6 +77,7 @@ impl App {
             on_ui: false,
             last_text: String::new(),
             pending: Vec::new(),
+            quit_armed: false,
             cursor: "default",
             tiles: Tiles::default(),
             ui_layer: UiLayer::default(),
@@ -162,6 +168,16 @@ impl App {
         }
     }
 
+    /// Salir con q, Ctrl+C o el menú. Con cambios sin guardar avisa la primera vez.
+    fn wants_to_quit(&mut self) -> bool {
+        if self.pending.is_empty() || std::mem::take(&mut self.quit_armed) {
+            return true;
+        }
+        self.quit_armed = true;
+        self.notice = Some("hay cambios sin guardar (el archivo tiene un error): q otra vez sale y los pierde".into());
+        false
+    }
+
     fn handle(&mut self, outcome: Outcome) -> bool {
         match outcome {
             Outcome::Nothing => false,
@@ -210,6 +226,17 @@ impl App {
             tool: self.editor.tool,
             panel: self.editor.panel(&self.doc),
             hover: self.ui_hover,
+            toast: match (&self.notice, &self.error) {
+                (Some(text), _) => Some(ui::Toast {
+                    text: text.clone(),
+                    error: false,
+                }),
+                (_, Some(e)) => Some(ui::Toast {
+                    text: e.clone(),
+                    error: true,
+                }),
+                _ => None,
+            },
         }
     }
 
@@ -262,12 +289,14 @@ impl App {
         let quit = (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c'))
             || (!ctrl && key.code == KeyCode::Char('q') && self.editor.editing.is_none());
         if quit {
-            return None;
+            return if self.wants_to_quit() { None } else { Some(true) };
         }
+        self.quit_armed = false;
         if self.editor.editing.is_some() {
             let outcome = self.editor.key(&mut self.doc, key).unwrap_or(Outcome::Nothing);
             return Some(self.handle(outcome));
         }
+        let had_notice = self.notice.take().is_some();
         let (w, h) = self.pixels();
         let (cx, cy) = (w as f32 / 2.0, h as f32 / 2.0);
         let step = 60.0 * self.scale();
@@ -282,7 +311,7 @@ impl App {
             KeyCode::Down if self.editor.selected.is_empty() => self.pan(0.0, step),
             _ => {
                 let outcome = self.editor.key(&mut self.doc, key);
-                return Some(outcome.is_some_and(|o| self.handle(o)));
+                return Some(outcome.map_or(had_notice, |o| self.handle(o) || had_notice));
             }
         }
         Some(true)
@@ -453,6 +482,11 @@ impl App {
             self.renderer.render(&doc, pixmap, self.view);
             ui::draw_overlay(pixmap, &overlay, scale);
             let mut text = format!("\x1b[?2026h{}", braille::frame(pixmap, self.size.0, self.size.1));
+            // Sin barra ni burbuja dibujadas: el aviso va como texto en la primera fila.
+            if let Some(t) = &ui.toast {
+                let line: String = t.text.chars().take(self.size.0 as usize).collect();
+                text.push_str(&format!("\x1b[1;1H\x1b[30;47m {line} \x1b[0m"));
+            }
             text.push_str("\x1b[?2026l");
             out.write_all(text.as_bytes())?;
             return out.flush();
@@ -581,6 +615,22 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("\"hi\""), "{text}");
         assert!(text.contains("box agente"), "{text}");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn q_with_unsaved_changes_asks_once_before_quitting() {
+        let path = scratch("quit");
+        std::fs::write(&path, "pliego 1\nbox a 0 0 100 50\n").unwrap();
+        let mut app = App::new(path.clone(), true);
+        app.size = (100, 40);
+        app.reload();
+        std::fs::write(&path, "pliego 1\nbox roto\n").unwrap();
+        app.editor.selected = vec!["a".into()];
+        app.key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE));
+        assert_eq!(press(&mut app, KeyCode::Char('q')), Some(true));
+        assert!(app.notice.as_deref().unwrap_or("").contains("sin guardar"));
+        assert_eq!(press(&mut app, KeyCode::Char('q')), None);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
