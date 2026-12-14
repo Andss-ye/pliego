@@ -30,4 +30,4 @@ jobs:
         with:
           targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - run: cargo check -p pliego-core --target wasm32-unknown-unknown
+      - run: cargo check -p pliego-core -p pliego-render --target wasm32-unknown-unknown
