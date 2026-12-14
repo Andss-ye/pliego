@@ -58,6 +58,8 @@ pub struct App {
     /// Se pulsó q con cambios sin guardar: la próxima q sale igual.
     quit_armed: bool,
     cursor: &'static str,
+    /// Con `PLIEGO_TRACE=<archivo>`, una línea por cuadro: ms de dibujo, ms de envío y bytes.
+    trace: Option<std::fs::File>,
     /// Lo que la terminal ya tiene del tablero y de la interfaz.
     tiles: Tiles,
     ui_layer: UiLayer,
@@ -96,6 +98,7 @@ impl App {
             pending: Vec::new(),
             quit_armed: false,
             cursor: "default",
+            trace: std::env::var_os("PLIEGO_TRACE").and_then(|p| std::fs::File::create(p).ok()),
             tiles: Tiles::default(),
             ui_layer: UiLayer::default(),
         }
@@ -697,6 +700,7 @@ impl App {
                 *label = "|".into();
             }
         }
+        let start = Instant::now();
         let screen = self.pixels();
         if screen.0 == 0 || screen.1 == 0 {
             return Ok(());
@@ -727,12 +731,18 @@ impl App {
         self.tiles.frame(&frame, &mut self.renderer, &mut bytes);
         self.ui_layer
             .frame(&ui, &mut self.glyphs, screen, self.cell, &mut bytes);
+        let drawn = Instant::now();
         if bytes.len() == 8 {
             return Ok(());
         }
         bytes.extend_from_slice(b"\x1b[?2026l");
         out.write_all(&bytes)?;
         out.flush()?;
+        if let Some(trace) = &mut self.trace {
+            let ms = |a: Instant, b: Instant| b.duration_since(a).as_secs_f32() * 1000.0;
+            let done = Instant::now();
+            writeln!(trace, "{:.2} {:.2} {}", ms(start, drawn), ms(drawn, done), bytes.len())?;
+        }
         Ok(())
     }
 }
