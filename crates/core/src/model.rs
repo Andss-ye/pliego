@@ -85,6 +85,10 @@ pub struct Look {
     pub rough: u8,
     pub angle: f32,
     pub head: Head,
+    /// Color del texto; sin él, el que mejor se lee sobre el relleno.
+    pub text: Option<Color>,
+    /// Dónde va el texto dentro de la figura.
+    pub align: Align,
 }
 
 impl Default for Look {
@@ -100,6 +104,8 @@ impl Default for Look {
             rough: 1,
             angle: 0.0,
             head: Head::End,
+            text: None,
+            align: Align::CENTER,
         }
     }
 }
@@ -160,4 +166,66 @@ pub enum Head {
     Start,
     End,
     Both,
+}
+
+/// Dónde va el texto dentro de su figura, como fracción de su ancho y su alto:
+/// (0, 0) arriba a la izquierda, (0,5, 0,5) el centro, (1, 1) abajo a la derecha.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Align {
+    pub x: f32,
+    pub y: f32,
+}
+
+impl Default for Align {
+    fn default() -> Self {
+        Align::CENTER
+    }
+}
+
+impl Align {
+    pub const TOP_LEFT: Align = Align { x: 0.0, y: 0.0 };
+    pub const TOP: Align = Align { x: 0.5, y: 0.0 };
+    pub const TOP_RIGHT: Align = Align { x: 1.0, y: 0.0 };
+    pub const LEFT: Align = Align { x: 0.0, y: 0.5 };
+    pub const CENTER: Align = Align { x: 0.5, y: 0.5 };
+    pub const RIGHT: Align = Align { x: 1.0, y: 0.5 };
+    pub const BOTTOM_LEFT: Align = Align { x: 0.0, y: 1.0 };
+    pub const BOTTOM: Align = Align { x: 0.5, y: 1.0 };
+    pub const BOTTOM_RIGHT: Align = Align { x: 1.0, y: 1.0 };
+
+    /// Las 9 posiciones con nombre, en orden de lectura: de arriba a la izquierda a abajo a la derecha.
+    pub const ALL: [Align; 9] = [
+        Align::TOP_LEFT,
+        Align::TOP,
+        Align::TOP_RIGHT,
+        Align::LEFT,
+        Align::CENTER,
+        Align::RIGHT,
+        Align::BOTTOM_LEFT,
+        Align::BOTTOM,
+        Align::BOTTOM_RIGHT,
+    ];
+
+    pub const NAMES: [&'static str; 9] = [
+        "top-left",
+        "top",
+        "top-right",
+        "left",
+        "center",
+        "right",
+        "bottom-left",
+        "bottom",
+        "bottom-right",
+    ];
+
+    /// Casilla más cercana de la rejilla 3×3: columna y fila, 0, 1 o 2.
+    pub fn cell(self) -> (u8, u8) {
+        let near = |v: f32| (v * 2.0).round().clamp(0.0, 2.0) as u8;
+        (near(self.x), near(self.y))
+    }
+
+    /// Nombre de la posición, si es exactamente una de las 9.
+    pub fn name(&self) -> Option<&'static str> {
+        Align::ALL.iter().position(|a| a == self).map(|i| Align::NAMES[i])
+    }
 }
