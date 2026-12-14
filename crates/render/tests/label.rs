@@ -47,6 +47,23 @@ fn label_align_is_the_inverse_of_label_box_and_clamps() {
 }
 
 #[test]
+fn the_bounds_cover_a_label_wider_than_its_box() {
+    let doc = parse("pliego 1\nbox a \"a fairly long label here\" 300 20 60 40\n").unwrap();
+    let b = pliego_render::bounds(&doc, &doc.items[0]).unwrap();
+    let t = label_box(&doc.items[0]).unwrap();
+    assert!(b.0 <= t.0 && b.2 >= t.2, "bordes {b:?} texto {t:?}");
+}
+
+#[test]
+fn the_bounds_cover_a_tall_arrow_label_and_a_long_frame_title() {
+    let doc = parse("pliego 1\narrow x 0,0 -> 300,0 \"uno\\ndos\\ntres\\ncuatro\"\nframe f \"un título de marco muy pero muy largo\" 0 200 40 40\n").unwrap();
+    let arrow = pliego_render::bounds(&doc, &doc.items[0]).unwrap();
+    assert!(arrow.3 - arrow.1 > 100.0, "cuatro líneas: {arrow:?}");
+    let frame = pliego_render::bounds(&doc, &doc.items[1]).unwrap();
+    assert!(frame.2 > 200.0, "el título se sale del marco: {frame:?}");
+}
+
+#[test]
 fn a_label_that_fills_its_box_cannot_be_moved() {
     let doc = parse("pliego 1\nbox a \"Database\" 0 0 80 40\nbox b \"DB\" 0 0 300 200\n").unwrap();
     assert!(!pliego_render::label_movable(&doc.items[0]));

@@ -39,6 +39,12 @@ pub fn bounds(doc: &Doc, item: &Item) -> Option<(f32, f32, f32, f32)> {
             (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1))
         }
     };
+    // El texto puede salirse de la figura: más ancho que su caja, el título de un marco o la
+    // etiqueta en medio de una flecha.
+    let (x0, y0, x1, y1) = match crate::label_extent(doc, item) {
+        Some(t) => (x0.min(t.0), y0.min(t.1), x1.max(t.2), y1.max(t.3)),
+        None => (x0, y0, x1, y1),
+    };
     let m = 20.0;
     Some((x0 - m, y0 - m, x1 + m, y1 + m))
 }

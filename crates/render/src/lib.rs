@@ -207,6 +207,15 @@ pub fn label_movable(item: &Item) -> bool {
     w - 2.0 * LABEL_MARGIN > x1 - x0 || h - 2.0 * LABEL_MARGIN > y1 - y0
 }
 
+/// Recuadro que ocupa el texto de un elemento al dibujarse, en el mundo, con su fondo si lo lleva.
+pub(crate) fn label_extent(doc: &Doc, item: &Item) -> Option<(f32, f32, f32, f32)> {
+    let l = label_spec(doc, item)?;
+    let (w, h) = label_size(l.text, l.size);
+    let pad = if l.boxed { 8.0 } else { 0.0 };
+    let (x0, y0) = (l.x - w * l.at.0, l.y - h * l.at.1);
+    Some((x0 - pad, y0 - pad, x0 + w + pad, y0 + h + pad))
+}
+
 /// Posición que deja la esquina superior izquierda del texto en (x0, y0), sin salirse de la figura.
 /// En un eje donde el texto ya no cabe, la fracción no cambia. `None` en un marco: su título no se mueve.
 pub fn label_align(item: &Item, x0: f32, y0: f32) -> Option<pliego_core::Align> {
