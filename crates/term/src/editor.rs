@@ -24,6 +24,7 @@ enum Gesture {
     Move { from: (f32, f32), ids: Vec<String> },
     Create { id: String, from: (f32, f32) },
     Marquee { from: (f32, f32), to: (f32, f32) },
+    Erase,
 }
 
 pub struct Editor {
@@ -101,6 +102,10 @@ impl Editor {
                     }
                 }
             }
+            Tool::Eraser => {
+                erase_at(doc, x, y, tol);
+                Gesture::Erase
+            }
             tool => {
                 let item = self.new_item(doc, tool, x, y, under.as_deref());
                 let id = item.id.clone();
@@ -153,6 +158,9 @@ impl Editor {
                 }
             }
             Gesture::Marquee { to, .. } => *to = (x, y),
+            Gesture::Erase => {
+                erase_at(doc, x, y, tol);
+            }
         }
         Outcome::Redraw
     }
@@ -180,6 +188,25 @@ impl Editor {
                     }
                 }
                 return Outcome::Redraw;
+            }
+            Gesture::Erase => {
+                let gone: Vec<String> = start
+                    .items
+                    .iter()
+                    .filter(|i| find(doc, &i.id).is_none())
+                    .map(|i| i.id.clone())
+                    .collect();
+                // Sin nada borrado no se toca el tablero: puede traer lo que el agente escribió mientras.
+                if gone.is_empty() {
+                    return Outcome::Redraw;
+                }
+                // El borrado se rehace como cambio para que las flechas sueltas queden bien.
+                *doc = start.clone();
+                let change = Change {
+                    remove: gone,
+                    ..Default::default()
+                };
+                return self.commit(doc, change);
             }
         };
         for item in doc.items.iter_mut().filter(|i| touched.contains(&i.id)) {
@@ -357,6 +384,13 @@ fn toggle(list: &mut Vec<String>, id: &str) {
     }
 }
 
+/// Quita del tablero en memoria lo que está bajo (x, y); se guarda al soltar.
+fn erase_at(doc: &mut Doc, x: f32, y: f32, tol: f32) {
+    if let Some(at) = hit(doc, x, y, tol) {
+        doc.items.remove(at);
+    }
+}
+
 fn translated(item: &Item, dx: f32, dy: f32) -> Item {
     let mut item = item.clone();
     match &mut item.shape {
@@ -465,6 +499,7 @@ fn tool_for(c: char) -> Option<Tool> {
         '6' => Tool::Line,
         '7' => Tool::Pen,
         '9' => Tool::Note,
+        '0' => Tool::Eraser,
         _ => return None,
     })
 }
@@ -645,5 +680,19 @@ mod tests {
         ed.down(&mut doc, 50.0, 25.0, 4.0, false, t0());
         assert!(!matches!(ed.up(&mut doc), Outcome::Commit(_)));
         assert_eq!(write(&doc).unwrap(), "pliego 1\nbox a 0 0 100 50\n");
+    }
+
+    #[test]
+    fn an_eraser_drag_that_erases_nothing_keeps_what_the_agent_added_meanwhile() {
+        let mut doc = parse("pliego 1\nbox a 0 0 100 50\n").unwrap();
+        let mut ed = Editor {
+            tool: Tool::Eraser,
+            ..Editor::default()
+        };
+        ed.down(&mut doc, 500.0, 500.0, 4.0, false, t0());
+        doc = parse("pliego 1\nbox a 0 0 100 50\nbox z 0 200 10 10\n").unwrap();
+        ed.drag(&mut doc, 510.0, 500.0, 4.0);
+        ed.up(&mut doc);
+        assert!(write(&doc).unwrap().contains("box z"));
     }
 }

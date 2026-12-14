@@ -14,6 +14,7 @@ pub enum Tool {
     Line,
     Pen,
     Note,
+    Eraser,
 }
 
 /// Marcas sobre el tablero, en píxeles de pantalla.
