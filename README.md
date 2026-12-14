@@ -1,0 +1,52 @@
+# pliego
+
+A hand-drawn whiteboard that runs natively in your terminal. Sketch, ink and clean styles, mouse and keyboard, and a plain-text file format that coding agents can write.
+
+- **Native and light:** Rust, no browser. 0 % CPU at rest, under 30 MB of RAM with 200 shapes, a binary under 2 MB.
+- **Graphics in the terminal:** Kitty graphics protocol (Ghostty, kitty, Rex, cmux), with a Braille fallback for terminals without images.
+- **Agent friendly:** the agent writes lines of text to a `.pliego` file and you see the drawing appear next to it.
+- **Interop:** import and export `.excalidraw`, export SVG and PNG.
+
+## Install
+
+```sh
+cargo install --path crates/term
+```
+
+## Use
+
+```sh
+pliego board.pliego          # open the board in this pane
+pliego open board.pliego     # open it in a pane on the right (Rex or cmux)
+pliego add board.pliego <<'END'
+box web "Web app" color=blue fill=semi
+box api "API" right-of=web
+arrow web -> api "HTTPS"
+END
+pliego export board.pliego board.svg
+```
+
+Tools are on the number keys (1–0), `H` is the hand, `F` fits the drawing, `@` sends a request with the selection to the agent next to the board.
+
+## Format
+
+One line per element. Values that are the default are not written.
+
+```
+pliego 1 style=draw
+box api "API" 300 40 160 80 color=violet fill=hachure
+ellipse db "Postgres" below=api color=green
+arrow api -> db "SQL" dash=dashed
+```
+
+The agent skill in `skills/pliego/SKILL.md` documents every attribute.
+
+## Layout
+
+- `crates/core`: model, format, editing, relative layout, `.excalidraw`. No terminal or render code; it also builds for WebAssembly.
+- `crates/render`: drawing with tiny-skia (rough.js-style sketch via `roughr`, ink via `perfect_freehand`), SVG export.
+- `crates/term`: the terminal app.
+
+## License
+
+MIT. The fonts in `crates/render/fonts` (Kalam, Inter) are under the SIL Open Font License; see the license files next to them.
