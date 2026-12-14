@@ -2,7 +2,7 @@
 //! panel de estilo arriba a la derecha, menú ☰, menú del clic derecho, zoom, avisos
 //! y marcas de selección.
 
-use pliego_core::{Dash, Fill, Font, Head, Palette, Size, Style};
+use pliego_core::{Align, Dash, Fill, Font, Head, Palette, Size, Style};
 use pliego_render::Glyphs;
 use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, Stroke, Transform};
 
@@ -74,6 +74,9 @@ pub enum UiAction {
     Style(Style),
     Font(Font),
     Head(Head),
+    /// Color del texto; `None` es automático.
+    TextColor(Option<Palette>),
+    Align(Align),
     /// Abre o cierra el menú ☰.
     Menu,
     Run(Command),
@@ -174,6 +177,8 @@ pub struct Panel {
     pub arrows: bool,
     /// Hay texto o la herramienta lo crea: se muestra la letra.
     pub text: bool,
+    /// Lo seleccionado es una figura con texto: color del texto y posición.
+    pub label: Option<(Option<Palette>, Align)>,
 }
 
 /// Estado que la interfaz necesita para dibujarse; todo en píxeles de pantalla.
@@ -382,12 +387,17 @@ fn layout(ui: &UiState) -> Layout {
     let styles = [Style::Sketch, Style::Draw, Style::Clean].map(UiAction::Style);
     let fonts = [Font::Hand, Font::Sans, Font::Mono].map(UiAction::Font);
     let heads = [Head::None, Head::Start, Head::End, Head::Both].map(UiAction::Head);
+    let mut text_colors = vec![UiAction::TextColor(None)];
+    text_colors.extend(PALETTE.map(|(c, _)| UiAction::TextColor(Some(c))));
     let mut rows: Vec<&[UiAction]> = vec![&colors, &fills, &dashes, &sizes, &styles];
     if p.text {
         rows.push(&fonts);
     }
     if p.arrows {
         rows.push(&heads);
+    }
+    if p.label.is_some() {
+        rows.push(&text_colors);
     }
     let (w, row_h, sep) = (176.0 * s, 26.0 * s, 6.0 * s);
     let x0 = ui.width - 12.0 * s - w;
@@ -401,6 +411,18 @@ fn layout(ui: &UiState) -> Layout {
             items.push(([x, y, cw, row_h], *a));
         }
         y += row_h + sep;
+    }
+    // Posición del texto: rejilla 3×3, como la figura vista en pequeño.
+    if p.label.is_some() {
+        let cell = 20.0 * s;
+        for (k, a) in Align::ALL.iter().enumerate() {
+            let (col, row) = ((k % 3) as f32, (k / 3) as f32);
+            items.push((
+                [x0 + pad + 2.0 * s + col * cell, y + row * cell, cell, cell],
+                UiAction::Align(*a),
+            ));
+        }
+        y += 3.0 * cell + sep;
     }
     let top = 12.0 * s;
     let panel = [x0, top, w, y - sep + pad + 2.0 * s - top];
@@ -485,7 +507,7 @@ fn pill_rect(glyphs: &Glyphs, text: &str, width: f32, y: f32, s: f32) -> R {
 fn item(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs, r: R, a: UiAction) {
     let s = ui.scale;
     let on = is_active(ui, a);
-    let swatch = matches!(a, UiAction::Color(_));
+    let swatch = matches!(a, UiAction::Color(_) | UiAction::TextColor(_));
     let bg = if on && !swatch {
         Some(ACCENT_BG)
     } else if ui.hover == Some(a) {
@@ -527,6 +549,35 @@ fn item(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs, r: R, a: UiActio
                 MUTED,
                 (1.0, 0.5),
             );
+        }
+        UiAction::TextColor(c) => {
+            let hex = c.map_or(INK, |c| PALETTE.iter().find(|(p, _)| *p == c).map_or(INK, |(_, h)| *h));
+            text_at(glyphs, pixmap, "A", cx, cy, 15.0 * s, hex, (0.5, 0.5));
+            if c.is_none() {
+                // Automático: la A sobre medio fondo oscuro.
+                let mut i = Ic::new(cx - 7.0 * s, cy + 8.0 * s, s);
+                i.m(0.0, 0.0).l(14.0, 0.0);
+                stroke(pixmap, i, 1.5 * s, color(MUTED, 1.0));
+            }
+            if on {
+                let mut i = Ic::new(0.0, 0.0, 1.0);
+                i.rr(r[0] + 1.0 * s, r[1] + 2.0 * s, r[2] - 2.0 * s, r[3] - 4.0 * s, 6.0 * s);
+                stroke(pixmap, i, 1.5 * s, color(ACCENT, 1.0));
+            }
+        }
+        UiAction::Align(al) => {
+            let mut i = Ic::new(0.0, 0.0, 1.0);
+            i.rr(r[0] + 3.0 * s, r[1] + 3.0 * s, r[2] - 6.0 * s, r[3] - 6.0 * s, 3.0 * s);
+            stroke(pixmap, i, s, color(if on { ACCENT } else { BORDER }, 1.0));
+            let (col, row) = al.cell();
+            let (dx, dy) = (col as f32 / 2.0, row as f32 / 2.0);
+            let mut d = Ic::new(0.0, 0.0, 1.0);
+            d.dot(
+                r[0] + 7.0 * s + (r[2] - 14.0 * s) * dx,
+                r[1] + 7.0 * s + (r[3] - 14.0 * s) * dy,
+                2.0 * s,
+            );
+            fill(pixmap, d, color(if on { ACCENT } else { INK }, 1.0));
         }
         _ => icon(pixmap, a, (cx - 10.0 * s, cy - 10.0 * s), on, s),
     }
@@ -591,6 +642,8 @@ fn is_active(ui: &UiState, a: UiAction) -> bool {
         UiAction::Style(v) => v == p.style,
         UiAction::Font(v) => v == p.font,
         UiAction::Head(v) => v == p.head,
+        UiAction::TextColor(v) => p.label.is_some_and(|(c, _)| c == v),
+        UiAction::Align(v) => p.label.is_some_and(|(_, a)| a == v),
         UiAction::Tool(_) | UiAction::Run(_) => false,
         UiAction::Menu => ui.menu,
     }
@@ -898,7 +951,7 @@ fn icon(pm: &mut Pixmap, a: UiAction, o: (f32, f32), on: bool, s: f32) {
                 .l(16.0, 14.0);
             stroke(pm, i, w, ink);
         }
-        UiAction::Run(_) => {}
+        UiAction::TextColor(_) | UiAction::Align(_) | UiAction::Run(_) => {}
         UiAction::Head(h) => {
             i.m(3.5, 10.0).l(16.5, 10.0);
             if matches!(h, Head::End | Head::Both) {
