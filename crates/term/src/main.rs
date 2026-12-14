@@ -170,7 +170,24 @@ fn run(path: PathBuf) -> io::Result<()> {
     }
     app.draw(&mut out)?;
 
-    while let Ok(first) = rx.recv() {
+    loop {
+        // Solo se despierta antes de tiempo si hay un aviso que quitar: en reposo no hay CPU.
+        let first = match app.deadline() {
+            Some(at) => match rx.recv_timeout(at.saturating_duration_since(std::time::Instant::now())) {
+                Ok(m) => m,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if app.expire(std::time::Instant::now()) {
+                        app.draw(&mut out)?;
+                    }
+                    continue;
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            },
+            None => match rx.recv() {
+                Ok(m) => m,
+                Err(_) => break,
+            },
+        };
         let mut dirty = false;
         let mut quit = false;
         // Todo lo que llegó junto se aplica antes de dibujar una sola vez.
@@ -188,6 +205,7 @@ fn run(path: PathBuf) -> io::Result<()> {
                 },
                 Message::Input(Event::Mouse(mouse)) => {
                     dirty |= app.mouse(mouse.kind, mouse.column, mouse.row, mouse.modifiers);
+                    quit |= std::mem::take(&mut app.wants_quit);
                 }
                 _ => {}
             }
