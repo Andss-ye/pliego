@@ -1,0 +1,9 @@
+[package]
+name = "pliego-render"
+edition.workspace = true
+license.workspace = true
+version.workspace = true
+
+[dependencies]
+pliego-core = { version = "0.0.0", path = "../core" }
+tiny-skia = "0.12"

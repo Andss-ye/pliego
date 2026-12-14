@@ -1,0 +1,206 @@
+//! Geometría de cada elemento: contornos, rellenos y puntas de flecha en coordenadas del mundo.
+
+use pliego_core::{Dash, Doc, End, Head, Item, RectKind, Shape};
+use tiny_skia::{Path, PathBuilder, Transform};
+
+use crate::{Op, color, stroke_width};
+
+type Pt = (f32, f32);
+
+/// Caja que ocupa un elemento en el mundo, con margen para el trazo y el texto.
+pub fn bounds(doc: &Doc, item: &Item) -> Option<(f32, f32, f32, f32)> {
+    let (x0, y0, x1, y1) = match &item.shape {
+        Shape::Rect { x, y, w, h, .. } => {
+            let r = (w.hypot(*h) - w.min(*h)) / 2.0 * (item.look.angle != 0.0) as u8 as f32;
+            (x - r, y - r - 40.0, x + w + r, y + h + r)
+        }
+        Shape::Text { x, y } => {
+            let lines = item.label.as_deref().unwrap_or("").lines().count().max(1) as f32;
+            let longest = item
+                .label
+                .as_deref()
+                .unwrap_or("")
+                .lines()
+                .map(str::len)
+                .max()
+                .unwrap_or(0) as f32;
+            let size = crate::font_size(item.look.size);
+            (*x, *y, x + longest * size * 0.6, y + lines * size * 1.3)
+        }
+        Shape::Path { points, .. } => points.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN), |b, p| {
+            (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1))
+        }),
+        Shape::Arrow { .. } => {
+            let (a, b) = ends(doc, item)?;
+            (a.0.min(b.0), a.1.min(b.1), a.0.max(b.0), a.1.max(b.1))
+        }
+    };
+    let m = 20.0;
+    Some((x0 - m, y0 - m, x1 + m, y1 + m))
+}
+
+/// Extremos de una flecha ya recortados al borde de las formas que une.
+pub fn ends(doc: &Doc, item: &Item) -> Option<(Pt, Pt)> {
+    let Shape::Arrow { from, to } = &item.shape else {
+        return None;
+    };
+    let target = |end: &End| match end {
+        End::Point(x, y) => Some(((*x, *y), None)),
+        End::Item(id) => {
+            let it = doc.items.iter().find(|i| &i.id == id)?;
+            match &it.shape {
+                Shape::Rect { kind, x, y, w, h } => Some(((x + w / 2.0, y + h / 2.0), Some((*kind, *w, *h)))),
+                Shape::Text { x, y } => Some(((*x, *y), None)),
+                Shape::Path { points, .. } => points.first().map(|p| (*p, None)),
+                Shape::Arrow { .. } => None,
+            }
+        }
+    };
+    let (a, ka) = target(from)?;
+    let (b, kb) = target(to)?;
+    let (ca, cb) = (clip(a, b, ka), clip(b, a, kb));
+    // Si las formas están tan cerca que los extremos recortados se cruzan, se unen los centros.
+    let forward = (cb.0 - ca.0) * (b.0 - a.0) + (cb.1 - ca.1) * (b.1 - a.1) > 0.0;
+    Some(if forward { (ca, cb) } else { (a, b) })
+}
+
+/// Mueve `p`, centro de una forma, hasta su borde en dirección a `toward`, con un pequeño espacio.
+fn clip(p: Pt, toward: Pt, shape: Option<(RectKind, f32, f32)>) -> Pt {
+    let Some((kind, w, h)) = shape else { return p };
+    let (dx, dy) = (toward.0 - p.0, toward.1 - p.1);
+    let len = dx.hypot(dy);
+    if len < 1e-3 {
+        return p;
+    }
+    let (ux, uy) = (dx / len, dy / len);
+    let (hw, hh) = (w / 2.0, h / 2.0);
+    let t = match kind {
+        RectKind::Ellipse => 1.0 / ((ux / hw).powi(2) + (uy / hh).powi(2)).sqrt(),
+        RectKind::Diamond => 1.0 / (ux.abs() / hw + uy.abs() / hh),
+        _ => (hw / ux.abs().max(1e-6)).min(hh / uy.abs().max(1e-6)),
+    };
+    let t = (t + 8.0).min(len);
+    (p.0 + ux * t, p.1 + uy * t)
+}
+
+pub fn build(doc: &Doc, item: &Item) -> Vec<Op> {
+    let look = &item.look;
+    let width = stroke_width(look.size);
+    let ink = color(look.color);
+    let dash = match look.dash {
+        Dash::Solid => None,
+        Dash::Dashed => Some(vec![width * 4.0, width * 3.0]),
+        Dash::Dotted => Some(vec![0.01, width * 2.5]),
+    };
+    let mut ops = Vec::new();
+    match &item.shape {
+        Shape::Rect {
+            kind: RectKind::Frame,
+            x,
+            y,
+            w,
+            h,
+        } => {
+            ops.push(Op::Stroke(polygon(&rect(*x, *y, *w, *h), true), 1.0, 0xadb5bd, None));
+        }
+        Shape::Rect { kind, x, y, w, h } => {
+            let outline = match kind {
+                RectKind::Ellipse => ellipse(x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0),
+                RectKind::Diamond => vec![
+                    (x + w / 2.0, *y),
+                    (x + w, y + h / 2.0),
+                    (x + w / 2.0, y + h),
+                    (*x, y + h / 2.0),
+                ],
+                _ => rect(*x, *y, *w, *h),
+            };
+            ops.extend(outline_ops(&outline, true, width, ink, dash));
+            if look.angle != 0.0 {
+                let ts = Transform::from_rotate_at(look.angle, x + w / 2.0, y + h / 2.0);
+                ops = ops.into_iter().filter_map(|op| rotate(op, ts)).collect();
+            }
+        }
+        Shape::Text { .. } => {}
+        Shape::Path { points, .. } => {
+            ops.extend(outline_ops(points, false, width, ink, dash));
+        }
+        Shape::Arrow { .. } => {
+            let Some((a, b)) = ends(doc, item) else { return ops };
+            ops.extend(outline_ops(&[a, b], false, width, ink, dash));
+            let head = |tip: Pt, from: Pt| {
+                let ang = (tip.1 - from.1).atan2(tip.0 - from.0);
+                let len = (10.0 + width * 3.0).min((tip.0 - from.0).hypot(tip.1 - from.1) / 2.0);
+                let side = |d: f32| (tip.0 - len * (ang + d).cos(), tip.1 - len * (ang + d).sin());
+                vec![side(0.45), tip, side(-0.45)]
+            };
+            let mut heads = Vec::new();
+            if matches!(look.head, Head::End | Head::Both) {
+                heads.push(head(b, a));
+            }
+            if matches!(look.head, Head::Start | Head::Both) {
+                heads.push(head(a, b));
+            }
+            for h in heads {
+                ops.extend(outline_ops(&h, false, width, ink, None));
+            }
+        }
+    }
+    ops
+}
+
+fn outline_ops(pts: &[Pt], closed: bool, width: f32, ink: u32, dash: Option<Vec<f32>>) -> Vec<Op> {
+    vec![Op::Stroke(polygon(pts, closed), width, ink, dash)]
+}
+
+fn rect(x: f32, y: f32, w: f32, h: f32) -> Vec<Pt> {
+    vec![(x, y), (x + w, y), (x + w, y + h), (x, y + h)]
+}
+
+fn ellipse(cx: f32, cy: f32, rx: f32, ry: f32) -> Vec<Pt> {
+    let n = 48;
+    (0..n)
+        .map(|i| {
+            let t = i as f32 / n as f32 * std::f32::consts::TAU;
+            (cx + rx * t.cos(), cy + ry * t.sin())
+        })
+        .collect()
+}
+
+fn polygon(pts: &[Pt], closed: bool) -> Path {
+    let mut pb = PathBuilder::new();
+    for (i, p) in pts.iter().enumerate() {
+        if i == 0 {
+            pb.move_to(p.0, p.1)
+        } else {
+            pb.line_to(p.0, p.1)
+        }
+    }
+    if closed {
+        pb.close();
+    }
+    pb.finish()
+        .unwrap_or_else(|| PathBuilder::from_rect(tiny_skia::Rect::from_xywh(0.0, 0.0, 0.0001, 0.0001).unwrap()))
+}
+
+fn rotate(op: Op, ts: Transform) -> Option<Op> {
+    Some(match op {
+        Op::Stroke(p, w, c, d) => Op::Stroke(p.transform(ts)?, w, c, d),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use pliego_core::parse;
+
+    #[test]
+    fn arrow_between_close_boxes_still_points_forward() {
+        for gap in ["110", "100", "60"] {
+            let doc = parse(&format!(
+                "pliego 1\nbox a 0 0 100 50\nbox b {gap} 0 100 50\narrow x a -> b\n"
+            ))
+            .unwrap();
+            let ((ax, _), (bx, _)) = super::ends(&doc, &doc.items[2]).unwrap();
+            assert!(bx > ax, "gap {gap}: {ax} → {bx}");
+        }
+    }
+}
