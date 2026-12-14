@@ -11,6 +11,8 @@ pub enum Tool {
     Ellipse,
     Diamond,
     Arrow,
+    Line,
+    Pen,
     Note,
 }
 

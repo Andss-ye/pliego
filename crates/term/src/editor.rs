@@ -165,7 +165,8 @@ impl Editor {
             Gesture::Move { ids, .. } => ids,
             Gesture::Create { id, .. } => {
                 self.finish_create(doc, &id);
-                if find(doc, &id).is_some() {
+                // El lápiz sigue activo para el próximo trazo, como en Excalidraw.
+                if self.tool != Tool::Pen && find(doc, &id).is_some() {
                     self.selected = vec![id.clone()];
                     self.tool = Tool::Select;
                 }
@@ -295,6 +296,10 @@ impl Editor {
                     to: End::Point(x, y),
                 }
             }
+            Tool::Line => Shape::Path {
+                kind: PathKind::Line,
+                points: vec![(x, y), (x, y)],
+            },
             _ => Shape::Path {
                 kind: PathKind::Ink,
                 points: vec![(x, y)],
@@ -457,6 +462,8 @@ fn tool_for(c: char) -> Option<Tool> {
         '3' => Tool::Diamond,
         '4' => Tool::Ellipse,
         '5' => Tool::Arrow,
+        '6' => Tool::Line,
+        '7' => Tool::Pen,
         '9' => Tool::Note,
         _ => return None,
     })
@@ -595,6 +602,22 @@ mod tests {
         };
         assert_eq!(change.put[0].label.as_deref(), Some("API v2"));
         assert!(write(&doc).unwrap().contains("box a \"API v2\" 10 0 100 50"));
+    }
+
+    #[test]
+    fn drawing_by_hand_shows_no_selection_and_keeps_the_pen() {
+        let mut doc = parse("pliego 1\n").unwrap();
+        let mut ed = Editor {
+            tool: Tool::Pen,
+            ..Editor::default()
+        };
+        ed.down(&mut doc, 0.0, 0.0, 4.0, false, t0());
+        ed.drag(&mut doc, 30.0, 10.0, 4.0);
+        assert!(ed.selected.is_empty(), "sin recuadro mientras se dibuja");
+        ed.drag(&mut doc, 60.0, 40.0, 4.0);
+        ed.up(&mut doc);
+        assert!(ed.selected.is_empty(), "sin recuadro al terminar");
+        assert_eq!(ed.tool, Tool::Pen);
     }
 
     #[test]
