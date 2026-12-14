@@ -90,6 +90,33 @@ fn errors_name_the_input_line() {
 }
 
 #[test]
+fn a_frame_around_shapes_wraps_them_with_air() {
+    let added = add(BASE, "box db right-of=api\nframe f \"Backend\" around=api,db").unwrap();
+    assert_eq!(rect(&added.text, "f"), (-40.0, -40.0, 540.0, 160.0));
+}
+
+#[test]
+fn a_frame_is_not_the_anchor_of_the_next_shape() {
+    let added = add("pliego 1\n", "frame f \"Grupo\"\nbox a").unwrap();
+    let (fx, fy, _, fh) = rect(&added.text, "f");
+    let (ax, ay, ..) = rect(&added.text, "a");
+    assert_eq!((ax, ay), (fx, fy + fh + 80.0));
+}
+
+#[test]
+fn around_needs_known_shapes() {
+    let err = add(BASE, "frame f around=api,nada").unwrap_err();
+    assert!(err.message.contains("nada"), "{}", err.message);
+}
+
+#[test]
+fn a_shape_beside_something_inside_a_frame_stays_inside_it() {
+    let base = "pliego 1\nbox api 0 0 160 80\nframe f -40 -40 800 160\n";
+    let added = add(base, "box db right-of=api").unwrap();
+    assert_eq!(rect(&added.text, "db"), (300.0, 0.0, 160.0, 80.0));
+}
+
+#[test]
 fn bigger_letters_make_bigger_shapes() {
     let m = add(BASE, "box m \"Arquitectura de pagos\" below=api").unwrap();
     let xl = add(BASE, "box xl \"Arquitectura de pagos\" below=api size=xl").unwrap();

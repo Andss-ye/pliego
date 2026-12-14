@@ -1,4 +1,5 @@
-//! Agregar elementos sin coordenadas: `right-of=api`, `below=api`, `left-of=`, `above=`.
+//! Agregar elementos sin coordenadas: `right-of=api`, `below=api`, `left-of=`, `above=`,
+//! y marcos con `around=api,db`.
 //!
 //! El agente escribe `box db "Postgres" right-of=api` y aquí se calcula dónde va y de
 //! qué tamaño, para que nunca tenga que pensar en píxeles. El archivo guarda coordenadas
@@ -13,7 +14,7 @@ const GAP_X: f32 = 140.0;
 const GAP_Y: f32 = 80.0;
 /// Aire entre un marco y lo que rodea.
 const PAD: f32 = 40.0;
-const HINTS: [&str; 4] = ["right-of", "left-of", "below", "above"];
+const HINTS: [&str; 5] = ["right-of", "left-of", "below", "above", "around"];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Added {
@@ -29,6 +30,8 @@ enum Dir {
     Left,
     Below,
     Above,
+    /// Rodear: el valor es una lista de ids separada por comas.
+    Around,
 }
 
 type Bounds = (f32, f32, f32, f32);
@@ -66,7 +69,14 @@ pub fn add(text: &str, input: &str) -> Result<Added, ParseError> {
         } else if hint.is_some() {
             return Err(fail("con coordenadas no hace falta right-of, below…".into()));
         }
-        if matches!(new.shape, Shape::Rect { .. } | Shape::Text { .. }) {
+        let frame = matches!(
+            new.shape,
+            Shape::Rect {
+                kind: RectKind::Frame,
+                ..
+            }
+        );
+        if !frame && matches!(new.shape, Shape::Rect { .. } | Shape::Text { .. }) {
             previous = Some(new.id.clone());
         }
         line(&mut out, &new);
@@ -102,7 +112,10 @@ fn take_hint(tokens: &mut Vec<Token>) -> Result<Option<(Dir, String)>, String> {
         if found.is_some() {
             error = Some("solo una indicación de posición por línea".to_string());
         }
-        found = Some(([Dir::Right, Dir::Left, Dir::Below, Dir::Above][dir], value.to_string()));
+        found = Some((
+            [Dir::Right, Dir::Left, Dir::Below, Dir::Above, Dir::Around][dir],
+            value.to_string(),
+        ));
         false
     });
     match error {
@@ -153,6 +166,11 @@ fn free_arrow_id(doc: &Doc) -> String {
 
 /// Da tamaño y lugar a un elemento sin coordenadas.
 fn place(new: &mut Item, doc: &Doc, anchor: Option<(String, Dir)>) -> Result<(), String> {
+    if let Some((ids, Dir::Around)) = &anchor {
+        let (x, y, w, h) = around(doc, ids)?;
+        set(new, x - PAD, y - PAD, w + 2.0 * PAD, h + 2.0 * PAD);
+        return Ok(());
+    }
     let (w, h) = natural_size(new);
     let (mut x, mut y, dir) = match &anchor {
         Some((id, dir)) => {
@@ -163,7 +181,7 @@ fn place(new: &mut Item, doc: &Doc, anchor: Option<(String, Dir)>) -> Result<(),
                 .ok_or(format!("«{id}» no existe"))?;
             let (ax, ay, aw, ah) = bounds(target).ok_or(format!("no se puede colocar junto a la flecha «{id}»"))?;
             match dir {
-                Dir::Right => (ax + aw + GAP_X, ay + (ah - h) / 2.0, Dir::Right),
+                Dir::Right | Dir::Around => (ax + aw + GAP_X, ay + (ah - h) / 2.0, Dir::Right),
                 Dir::Left => (ax - GAP_X - w, ay + (ah - h) / 2.0, *dir),
                 Dir::Below => (ax + (aw - w) / 2.0, ay + ah + GAP_Y, *dir),
                 Dir::Above => (ax + (aw - w) / 2.0, ay - GAP_Y - h, *dir),
@@ -175,10 +193,24 @@ fn place(new: &mut Item, doc: &Doc, anchor: Option<(String, Dir)>) -> Result<(),
         },
     };
     // Si el lugar está ocupado, se sigue en la misma dirección hasta encontrar espacio.
-    let obstacles = || doc.items.iter().filter_map(bounds);
+    // Un marco no estorba: lo nuevo puede ir dentro de él.
+    let obstacles = || {
+        doc.items
+            .iter()
+            .filter(|i| {
+                !matches!(
+                    i.shape,
+                    Shape::Rect {
+                        kind: RectKind::Frame,
+                        ..
+                    }
+                )
+            })
+            .filter_map(bounds)
+    };
     while obstacles().any(|b| overlaps(b, (x, y, w, h))) {
         match dir {
-            Dir::Right => x += w + GAP_X,
+            Dir::Right | Dir::Around => x += w + GAP_X,
             Dir::Left => x -= w + GAP_X,
             Dir::Below => y += h + GAP_Y,
             Dir::Above => y -= h + GAP_Y,
@@ -200,6 +232,21 @@ fn set(item: &mut Item, x: f32, y: f32, w: f32, h: f32) {
         Shape::Text { x: sx, y: sy } => (*sx, *sy) = (x, y),
         _ => {}
     }
+}
+
+/// Lo que ocupan juntos los elementos de una lista `a,b,c`.
+fn around(doc: &Doc, ids: &str) -> Result<Bounds, String> {
+    ids.split(',')
+        .map(|id| {
+            let item = doc
+                .items
+                .iter()
+                .find(|i| i.id == id)
+                .ok_or(format!("«{id}» no existe"))?;
+            bounds(item).ok_or(format!("una flecha no ocupa lugar («{id}»)"))
+        })
+        .reduce(|a, b| Ok(union(a?, b?)))
+        .unwrap_or(Err("around necesita ids".into()))
 }
 
 fn union(a: Bounds, b: Bounds) -> Bounds {
