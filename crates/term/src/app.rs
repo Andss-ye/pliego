@@ -523,6 +523,8 @@ impl App {
                 let ui = self.ui_state();
                 let hover = ui::hit(&ui, px, py).filter(|_| !self.braille);
                 let changed = std::mem::replace(&mut self.ui_hover, hover) != hover;
+                let over_board = !(!self.braille && ui::covers(&ui, px, py));
+                let changed = changed | (over_board && self.editor.hover(&self.doc, x, y, tol));
                 let cursor = self.cursor_for(px, py);
                 self.set_cursor(cursor) | changed
             }
@@ -614,6 +616,7 @@ impl App {
         match self.editor.tool {
             Tool::Hand => "grab",
             Tool::Text => "text",
+            Tool::Select if self.editor.hover.is_some() => "move",
             Tool::Select | Tool::Eraser => "default",
             _ => "crosshair",
         }
@@ -652,7 +655,12 @@ impl App {
                 })
                 .collect(),
             marquee: self.editor.marquee().map(screen),
-            ..Default::default()
+            hover: self
+                .editor
+                .hover
+                .as_ref()
+                .filter(|id| !self.editor.selected.contains(id))
+                .and_then(item_box),
         }
     }
 
