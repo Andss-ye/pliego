@@ -29,6 +29,14 @@ pub enum Shape {
         x: f32,
         y: f32,
     },
+    Path {
+        kind: PathKind,
+        points: Vec<(f32, f32)>,
+    },
+    Arrow {
+        from: End,
+        to: End,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -38,6 +46,19 @@ pub enum RectKind {
     Diamond,
     Frame,
     Note,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathKind {
+    Line,
+    Ink,
+}
+
+/// Extremo de una flecha: un punto fijo o el borde de otro elemento.
+#[derive(Debug, Clone, PartialEq)]
+pub enum End {
+    Point(f32, f32),
+    Item(String),
 }
 
 /// Cómo se traza: boceto de Excalidraw, tinta de tldraw o línea limpia.
