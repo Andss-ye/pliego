@@ -87,6 +87,7 @@ pub enum Command {
     ExportPng,
     ExportSvg,
     ExportExcalidraw,
+    Agent,
     Quit,
     CopyPng,
     CopySvg,
@@ -96,11 +97,12 @@ pub enum Command {
 
 impl Command {
     /// Lo que muestra el menú ☰, en orden.
-    pub const MENU: [Command; 5] = [
+    pub const MENU: [Command; 6] = [
         Command::Fit,
         Command::ExportPng,
         Command::ExportSvg,
         Command::ExportExcalidraw,
+        Command::Agent,
         Command::Quit,
     ];
 
@@ -111,6 +113,7 @@ impl Command {
             Command::ExportPng => "Exportar PNG",
             Command::ExportSvg => "Exportar SVG",
             Command::ExportExcalidraw => "Exportar .excalidraw",
+            Command::Agent => "Pedir al agente",
             Command::Quit => "Salir",
             Command::CopyPng => "Copiar como PNG",
             Command::CopySvg => "Copiar como SVG",
@@ -124,6 +127,7 @@ impl Command {
         match self {
             Command::Fit => "F".into(),
             Command::ZoomReset => format!("{cmd}0"),
+            Command::Agent => "@".into(),
             Command::Quit => "Q".into(),
             Command::CopyPng => {
                 if mac {
@@ -184,6 +188,8 @@ pub struct UiState {
     pub menu: bool,
     pub context: Option<Context>,
     pub toast: Option<Toast>,
+    /// Pedido al agente mientras se escribe.
+    pub prompt: Option<String>,
     pub zoom: f32,
     /// En macOS los atajos se muestran con ⌘.
     pub mac: bool,
@@ -242,6 +248,10 @@ fn shortcut(mac: bool, k: usize) -> (String, &'static str) {
     (keys.to_string(), what)
 }
 
+/// Texto de la píldora del pedido al agente, con el cursor al final.
+fn prompt_line(text: &str) -> String {
+    format!("@ {text}|")
+}
 const PALETTE: [(Palette, u32); 8] = [
     (Palette::Black, 0x1e1e1e),
     (Palette::Grey, 0x868e96),
@@ -438,6 +448,10 @@ pub fn draw(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs) {
             if t.error { DANGER } else { INK },
         );
     }
+    if let Some(text) = &ui.prompt {
+        let line = prompt_line(text);
+        pill(pixmap, glyphs, &line, ui.width / 2.0, l.bar[1] - 52.0 * s, s, INK);
+    }
 }
 
 /// Rectángulos que ocupa la interfaz en pantalla, con su sombra; pueden encimarse.
@@ -449,6 +463,9 @@ pub fn regions(ui: &UiState, glyphs: &Glyphs) -> Vec<R> {
     out.extend(l.cards.iter().map(|c| c.r));
     if let Some(t) = &ui.toast {
         out.push(pill_rect(glyphs, &t.text, ui.width, 12.0 * s, s));
+    }
+    if let Some(text) = &ui.prompt {
+        out.push(pill_rect(glyphs, &prompt_line(text), ui.width, l.bar[1] - 52.0 * s, s));
     }
     let e = 6.0 * s;
     out.into_iter()

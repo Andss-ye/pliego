@@ -11,7 +11,7 @@ use pliego_render::{Glyphs, Renderer, View, board_bounds, extent};
 use tiny_skia::Pixmap;
 
 use crate::braille;
-use crate::cli;
+use crate::cli::{self, Host};
 use crate::editor::{Editor, Outcome};
 use crate::tiles::{self, Tiles, UiLayer};
 use crate::ui::{self, Command, Overlay, Tool, UiAction, UiState};
@@ -29,6 +29,10 @@ pub struct App {
     pub drag: Option<(f32, f32)>,
     /// La terminal manda la posición del mouse en píxeles (modo 1016), no en celdas.
     pub pixel_mouse: bool,
+    /// Panel del agente al que la tecla @ manda los pedidos.
+    pub agent: Option<Host>,
+    /// Pedido que se está escribiendo tras pulsar @.
+    pub prompt: Option<String>,
     /// Aviso corto en la burbuja hasta la próxima tecla o hasta `notice_until`.
     pub notice: Option<String>,
     notice_until: Option<Instant>,
@@ -76,6 +80,8 @@ impl App {
             size: (0, 0),
             drag: None,
             pixel_mouse,
+            agent: None,
+            prompt: None,
             notice: None,
             notice_until: None,
             menu: false,
@@ -271,6 +277,7 @@ impl App {
                 }),
                 _ => None,
             },
+            prompt: self.prompt.clone(),
             zoom: self.view.zoom,
             mac: self.editor.mac,
         }
@@ -320,6 +327,9 @@ impl App {
 
     /// `None` para salir, `Some(true)` si hay que volver a dibujar.
     pub fn key(&mut self, key: KeyEvent) -> Option<bool> {
+        if self.prompt.is_some() {
+            return Some(self.prompt_key(key));
+        }
         let ctrl = crate::editor::primary(key.modifiers, self.editor.mac);
         // Ctrl+C sale en todo sistema; ⌘C en Mac es copiar, no salir.
         let quit = (key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c'))
@@ -352,6 +362,10 @@ impl App {
             {
                 self.run(Command::CopyPng);
             }
+            KeyCode::Char('@') => match self.agent {
+                Some(_) => self.prompt = Some(String::new()),
+                None => self.notify("para hablar con el agente, abre con «pliego open» desde su panel"),
+            },
             KeyCode::Left if self.editor.selected.is_empty() => self.pan(-step, 0.0),
             KeyCode::Right if self.editor.selected.is_empty() => self.pan(step, 0.0),
             KeyCode::Up if self.editor.selected.is_empty() => self.pan(0.0, -step),
@@ -362,6 +376,47 @@ impl App {
             }
         }
         Some(true)
+    }
+
+    /// Teclas mientras se escribe un pedido: Enter lo manda, Esc lo cancela.
+    fn prompt_key(&mut self, key: KeyEvent) -> bool {
+        let Some(text) = self.prompt.as_mut() else { return false };
+        match key.code {
+            KeyCode::Char(c) => text.push(c),
+            KeyCode::Backspace => {
+                text.pop();
+            }
+            KeyCode::Esc => self.prompt = None,
+            KeyCode::Enter => {
+                let text = self.prompt.take().unwrap_or_default();
+                if !text.trim().is_empty() {
+                    let notice = match self.send(&text) {
+                        Ok(()) => "pedido enviado al agente".into(),
+                        Err(e) => e,
+                    };
+                    self.notify(notice);
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    /// El pedido tal como llega al agente: el archivo y la selección primero, para que sepa qué mirar.
+    pub fn request(&self, text: &str) -> String {
+        let selection = match self.editor.selected.as_slice() {
+            [] => String::new(),
+            ids => format!(" · selección: {}", ids.join(", ")),
+        };
+        format!("[pliego {}{selection}] {}", self.path.display(), text.trim())
+    }
+
+    fn send(&self, text: &str) -> Result<(), String> {
+        let host = self.agent.as_ref().ok_or("sin panel de agente")?;
+        for cmd in host.send_commands(&self.request(text)) {
+            cli::run(&cmd)?;
+        }
+        Ok(())
     }
 
     pub fn mouse(&mut self, kind: MouseEventKind, column: u16, row: u16, modifiers: KeyModifiers) -> bool {
@@ -519,6 +574,10 @@ impl App {
                 };
                 self.notify(notice);
             }
+            Command::Agent => match self.agent {
+                Some(_) => self.prompt = Some(String::new()),
+                None => self.notify("para hablar con el agente, abre con «pliego open» desde su panel"),
+            },
             Command::Quit => self.wants_quit = self.wants_to_quit(),
             Command::Duplicate => {
                 let outcome = self.editor.duplicate(&mut self.doc);
@@ -674,6 +733,32 @@ mod tests {
 
     fn press(app: &mut App, code: KeyCode) -> Option<bool> {
         app.key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn at_writes_a_request_for_the_agent_and_q_does_not_quit_meanwhile() {
+        let mut app = app();
+        app.path = PathBuf::from("/tmp/auth.pliego");
+        app.agent = Some(Host::None);
+        assert_eq!(press(&mut app, KeyCode::Char('@')), Some(true));
+        for c in "aqui".chars() {
+            assert_eq!(press(&mut app, KeyCode::Char(c)), Some(true));
+        }
+        press(&mut app, KeyCode::Backspace);
+        assert_eq!(app.prompt.as_deref(), Some("aqu"));
+        assert_eq!(app.request("conecta esto"), "[pliego /tmp/auth.pliego] conecta esto");
+        app.editor.selected = vec!["api".into(), "db".into()];
+        assert_eq!(app.request("une"), "[pliego /tmp/auth.pliego · selección: api, db] une");
+        assert_eq!(press(&mut app, KeyCode::Esc), Some(true));
+        assert_eq!(app.prompt, None);
+    }
+
+    #[test]
+    fn at_without_an_agent_explains_how_to_get_one() {
+        let mut app = app();
+        press(&mut app, KeyCode::Char('@'));
+        assert_eq!(app.prompt, None);
+        assert!(app.notice.as_deref().unwrap_or("").contains("pliego open"));
     }
 
     #[test]
@@ -894,6 +979,18 @@ mod tests {
         app.mouse(MouseEventKind::ScrollUp, 100, 100, KeyModifiers::CONTROL);
         assert!(app.view.zoom > zoom);
     }
+
+    #[test]
+    fn the_prompt_shows_where_you_type() {
+        let mut app = app();
+        app.agent = Some(Host::None);
+        press(&mut app, KeyCode::Char('@'));
+        for c in "hola".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        assert_eq!(app.ui_state().prompt.as_deref(), Some("hola"));
+    }
+
     fn click(app: &mut App, x: u16, y: u16) -> bool {
         let a = app.mouse(MouseEventKind::Down(MouseButton::Left), x, y, KeyModifiers::NONE);
         app.mouse(MouseEventKind::Up(MouseButton::Left), x, y, KeyModifiers::NONE) | a
