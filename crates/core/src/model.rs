@@ -1,5 +1,45 @@
 //! Elementos del tablero y su apariencia.
 
+/// Un tablero: el estilo de trazo por defecto y sus elementos, de atrás hacia adelante.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Doc {
+    pub style: Style,
+    pub items: Vec<Item>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Item {
+    pub id: String,
+    pub shape: Shape,
+    /// Texto dentro de la forma, sobre la flecha o, en `text`, el texto mismo.
+    pub label: Option<String>,
+    pub look: Look,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Shape {
+    Rect {
+        kind: RectKind,
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+    },
+    Text {
+        x: f32,
+        y: f32,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RectKind {
+    Box,
+    Ellipse,
+    Diamond,
+    Frame,
+    Note,
+}
+
 /// Cómo se traza: boceto de Excalidraw, tinta de tldraw o línea limpia.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Style {
