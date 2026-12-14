@@ -142,10 +142,25 @@ impl Tiles {
             }
         }
         // Los que salieron de la vista se esconden y quedan guardados para cuando vuelvan.
+        let visible = ((i1 - i0 + 1) * (j1 - j0 + 1)) as usize;
         for t in self.tiles.values_mut() {
             if t.used != self.clock && t.place.take().is_some() {
                 kitty::hide(out, t.id);
             }
+        }
+        let cap = (3 * visible).max(64);
+        while self.tiles.len() > cap {
+            let Some((&key, _)) = self
+                .tiles
+                .iter()
+                .filter(|(_, t)| t.used != self.clock)
+                .min_by_key(|(_, t)| t.used)
+            else {
+                break;
+            };
+            let t = self.tiles.remove(&key).expect("existe");
+            kitty::free(out, t.id);
+            self.spare.push(t.id);
         }
         drawn
     }
@@ -362,6 +377,20 @@ mod tests {
                 .frame(&frame(&doc, at(0.0, 0.0), &o2), &mut r, &mut out)
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn far_away_tiles_are_freed_past_the_limit() {
+        let o = Overlay::default();
+        let doc = parse("pliego 1\nbox a 20 20 60 60\n").unwrap();
+        let mut tiles = Tiles::default();
+        let mut r = Renderer::default();
+        let mut out = Vec::new();
+        for k in 0..40 {
+            tiles.frame(&frame(&doc, at(k as f32 * 1024.0, 0.0), &o), &mut r, &mut out);
+        }
+        assert!(tiles.tiles.len() <= 64, "{}", tiles.tiles.len());
+        assert!(String::from_utf8_lossy(&out).contains("d=I"));
     }
 
     #[test]
