@@ -10,6 +10,7 @@ pub enum Tool {
     Box,
     Ellipse,
     Diamond,
+    Arrow,
     Note,
 }
 

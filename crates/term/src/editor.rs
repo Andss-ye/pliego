@@ -102,7 +102,7 @@ impl Editor {
                 }
             }
             tool => {
-                let item = self.new_item(doc, tool, x, y);
+                let item = self.new_item(doc, tool, x, y, under.as_deref());
                 let id = item.id.clone();
                 doc.items.push(item);
                 // Mientras se dibuja no hay recuadro de selección.
@@ -272,7 +272,7 @@ impl Editor {
         }
     }
 
-    fn new_item(&self, doc: &Doc, tool: Tool, x: f32, y: f32) -> Item {
+    fn new_item(&self, doc: &Doc, tool: Tool, x: f32, y: f32, under: Option<&str>) -> Item {
         let (x, y) = (x.round(), y.round());
         let rect = |kind| Shape::Rect {
             kind,
@@ -286,6 +286,15 @@ impl Editor {
             Tool::Ellipse => rect(RectKind::Ellipse),
             Tool::Diamond => rect(RectKind::Diamond),
             Tool::Note => rect(RectKind::Note),
+            Tool::Arrow => {
+                let from = under
+                    .filter(|id| !matches!(find(doc, id).map(|i| &i.shape), Some(Shape::Arrow { .. })))
+                    .map_or(End::Point(x, y), |id| End::Item(id.to_string()));
+                Shape::Arrow {
+                    from,
+                    to: End::Point(x, y),
+                }
+            }
             _ => Shape::Path {
                 kind: PathKind::Ink,
                 points: vec![(x, y)],
@@ -447,6 +456,7 @@ fn tool_for(c: char) -> Option<Tool> {
         '2' => Tool::Box,
         '3' => Tool::Diamond,
         '4' => Tool::Ellipse,
+        '5' => Tool::Arrow,
         '9' => Tool::Note,
         _ => return None,
     })
@@ -535,11 +545,41 @@ mod tests {
     }
 
     #[test]
+    fn an_arrow_drawn_from_shape_to_shape_binds_both_ends() {
+        let mut doc = parse("pliego 1\nbox a 0 0 100 50\nbox b 300 0 100 50\n").unwrap();
+        let mut ed = Editor {
+            tool: Tool::Arrow,
+            ..Editor::default()
+        };
+        drag(&mut ed, &mut doc, (50.0, 25.0), (350.0, 25.0));
+        assert!(write(&doc).unwrap().contains("arrow a1 a -> b"));
+    }
+
+    #[test]
     fn a_marquee_selects_what_is_fully_inside() {
         let mut doc = parse(BOARD).unwrap();
         let mut ed = Editor::default();
         drag(&mut ed, &mut doc, (-10.0, -10.0), (120.0, 70.0));
         assert_eq!(ed.selected, ["a"]);
+    }
+
+    #[test]
+    fn an_arrow_drawn_slowly_still_binds_to_the_shape_it_ends_on() {
+        let mut doc = parse("pliego 1\nbox a 0 0 100 50\nbox b 300 0 100 50\n").unwrap();
+        let mut ed = Editor {
+            tool: Tool::Arrow,
+            ..Editor::default()
+        };
+        ed.down(&mut doc, 50.0, 25.0, 7.0, false, t0());
+        for step in 1..=100 {
+            ed.drag(&mut doc, 50.0 + step as f32 * 3.0, 25.0, 7.0);
+        }
+        ed.up(&mut doc);
+        assert!(
+            write(&doc).unwrap().contains("arrow a1 a -> b"),
+            "{}",
+            write(&doc).unwrap()
+        );
     }
 
     #[test]
@@ -570,5 +610,17 @@ mod tests {
         ed.up(&mut doc);
         assert_eq!(ed.selected.len(), 1);
         assert_eq!(ed.tool, Tool::Select);
+    }
+
+    #[test]
+    fn a_click_with_the_arrow_on_a_shape_saves_nothing() {
+        let mut doc = parse("pliego 1\nbox a 0 0 100 50\n").unwrap();
+        let mut ed = Editor {
+            tool: Tool::Arrow,
+            ..Editor::default()
+        };
+        ed.down(&mut doc, 50.0, 25.0, 4.0, false, t0());
+        assert!(!matches!(ed.up(&mut doc), Outcome::Commit(_)));
+        assert_eq!(write(&doc).unwrap(), "pliego 1\nbox a 0 0 100 50\n");
     }
 }
