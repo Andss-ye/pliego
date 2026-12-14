@@ -71,7 +71,17 @@ impl App {
             return false;
         }
         match parse(&text) {
-            Ok(doc) => {
+            Ok(mut doc) => {
+                // Lo que se dibuja o se escribe vive solo en memoria: pasa al tablero nuevo.
+                for id in self.editor.in_progress() {
+                    let Some(old) = self.doc.items.iter().find(|i| i.id == id).cloned() else {
+                        continue;
+                    };
+                    match doc.items.iter_mut().find(|i| i.id == id) {
+                        Some(item) => item.label = old.label,
+                        None => doc.items.push(old),
+                    }
+                }
                 self.doc = doc;
                 self.last_text = text;
                 self.error = None;
@@ -327,6 +337,7 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ui::Tool;
     use crossterm::event::KeyModifiers;
 
     fn app() -> App {
@@ -337,6 +348,30 @@ mod tests {
 
     fn press(app: &mut App, code: KeyCode) -> Option<bool> {
         app.key(KeyEvent::new(code, KeyModifiers::NONE))
+    }
+
+    #[test]
+    fn drawing_a_box_saves_it_without_losing_what_the_agent_wrote() {
+        let dir = std::env::temp_dir().join(format!("pliego-app-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("t.pliego");
+        std::fs::write(&path, "pliego 1\nbox a 0 0 100 50\n").unwrap();
+        let mut app = App::new(path.clone(), true);
+        app.size = (100, 40);
+        app.reload();
+        assert!(!app.reload(), "el mismo texto no vuelve a dibujar");
+        // El agente agrega una caja y el aviso del archivo aún no llegó.
+        std::fs::write(&path, "pliego 1\nbox a 0 0 100 50\nbox agente 0 200 10 10\n").unwrap();
+        app.editor.tool = Tool::Box;
+        app.mouse(MouseEventKind::Down(MouseButton::Left), 300, 20, KeyModifiers::NONE);
+        app.mouse(MouseEventKind::Drag(MouseButton::Left), 400, 120, KeyModifiers::NONE);
+        app.mouse(MouseEventKind::Up(MouseButton::Left), 400, 120, KeyModifiers::NONE);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("box agente"), "{text}");
+        assert!(text.contains("box box1 300 20 100 100"), "{text}");
+        assert!(app.doc.items.iter().any(|i| i.id == "agente"));
+        assert!(!app.reload(), "el aviso de la propia escritura no recarga");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

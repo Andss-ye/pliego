@@ -7,6 +7,10 @@ use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pi
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Tool {
     Select,
+    Box,
+    Ellipse,
+    Diamond,
+    Note,
 }
 
 /// Marcas sobre el tablero, en píxeles de pantalla.
