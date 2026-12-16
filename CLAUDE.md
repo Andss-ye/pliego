@@ -6,6 +6,7 @@ Pizarra nativa para la terminal (Rust). Plan y estado: `odd/tasks/pliego.md`.
 
 - Releases: se publica con el merge del PR «release» que abre release-plz; no crear tags a mano. Cambiar `dist-workspace.toml` y después `dist generate`.
 - `cargo test --workspace` · `cargo clippy --workspace --all-targets` · `cargo fmt --all`
+- Al cambiar dependencias: `cargo about generate --fail --locked --offline about.hbs -o THIRD_PARTY_LICENSES.md` y commit del archivo (cargo-about 0.9.3; el CI lo comprueba).
 - Rust vive en `~/.cargo/bin`; si `cargo` no aparece: `. "$HOME/.cargo/env"`.
 
 ## Reglas
