@@ -7,7 +7,7 @@ version.workspace = true
 [dependencies]
 fontdue = "0.9"
 perfect_freehand = "0.1"
-pliego-core = { version = "0.1.0", path = "../core" }
+pliego-core = { version = "0.1.1", path = "../core" }
 roughr = "0.14"
 tiny-skia = "0.12"
 ttf-parser = "0.25"

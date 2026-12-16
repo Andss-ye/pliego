@@ -13,6 +13,6 @@ path = "src/main.rs"
 crossterm = "0.29"
 flate2 = { version = "1", default-features = false, features = ["zlib-rs"] }
 notify = "9"
-pliego-core = { version = "0.1.0", path = "../core" }
-pliego-render = { version = "0.1.0", path = "../render" }
+pliego-core = { version = "0.1.1", path = "../core" }
+pliego-render = { version = "0.1.1", path = "../render" }
 tiny-skia = "0.12"
