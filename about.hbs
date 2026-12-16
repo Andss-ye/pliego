@@ -1,0 +1,21 @@
+# Third-party licenses
+
+The `pliego` binaries include code from the crates and fonts listed here. Their license terms follow.
+
+The fonts are under the SIL Open Font License 1.1: Kalam in `OFL.txt` and Inter in `Inter-OFL.txt`, next to this file.
+
+{{#each licenses}}
+{{#unless (or (eq id "AGPL-3.0-or-later") (and (eq (len used_by) 1) (eq used_by.[0].crate.name "pliego-core")))}}
+## {{name}}
+
+Used by:
+{{#each used_by}}
+- [{{crate.name}} {{crate.version}}]({{#if crate.repository}}{{crate.repository}}{{else}}https://crates.io/crates/{{crate.name}}{{/if}})
+{{/each}}
+
+```
+{{{text}}}
+```
+
+{{/unless}}
+{{/each}}
