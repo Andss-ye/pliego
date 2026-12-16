@@ -398,11 +398,14 @@ impl App {
             KeyCode::Enter => {
                 let text = self.prompt.take().unwrap_or_default();
                 if !text.trim().is_empty() {
-                    let notice = match self.send(&text) {
-                        Ok(()) => "pedido enviado al agente".into(),
-                        Err(e) => e,
-                    };
-                    self.notify(notice);
+                    match self.send(&text) {
+                        Ok(()) => self.notify("pedido enviado al agente"),
+                        Err(e) => {
+                            // El pedido queda escrito para volver a enviarlo con Enter.
+                            self.prompt = Some(text);
+                            self.notify(e);
+                        }
+                    }
                 }
             }
             _ => return false,
@@ -1030,6 +1033,20 @@ mod tests {
         assert_ne!(app.view.y, y, "mueve el tablero");
         app.mouse(MouseEventKind::ScrollUp, 100, 100, KeyModifiers::CONTROL);
         assert!(app.view.zoom > zoom);
+    }
+
+    #[test]
+    fn a_request_that_could_not_be_sent_stays_to_retry() {
+        let mut app = app();
+        // `cmux` no está en el PATH de las pruebas: el envío falla.
+        app.agent = Some(Host::Cmux("nadie".into()));
+        press(&mut app, KeyCode::Char('@'));
+        for c in "hola".chars() {
+            press(&mut app, KeyCode::Char(c));
+        }
+        press(&mut app, KeyCode::Enter);
+        assert_eq!(app.prompt.as_deref(), Some("hola"));
+        assert!(app.notice.as_deref().unwrap_or("").contains("cmux"));
     }
 
     #[test]
