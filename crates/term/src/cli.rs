@@ -20,11 +20,12 @@ const MAX_SIDE: f32 = 4096.0;
 pub fn commit<T>(path: &Path, mut change: impl FnMut(&str) -> Result<(String, T), String>) -> Result<T, String> {
     let path = &real_path(path);
     for _ in 0..20 {
+        // Lock de la carpeta: otro pliego no guarda entre la lectura y el renombre.
+        let _lock = lock_dir(path);
         let before = read_or_new(path)?;
         let (text, result) = change(&before)?;
         let tmp = temporary(path);
         std::fs::write(&tmp, &text).map_err(|e| format!("no se pudo escribir {}: {e}", tmp.display()))?;
-        // TODO: entre esta comprobación y el renombre queda una ventana mínima sin lock.
         if read_or_new(path)? == before {
             std::fs::rename(&tmp, path).map_err(|e| format!("no se pudo guardar {}: {e}", path.display()))?;
             return Ok(result);
@@ -32,6 +33,18 @@ pub fn commit<T>(path: &Path, mut change: impl FnMut(&str) -> Result<(String, T)
         let _ = std::fs::remove_file(&tmp);
     }
     Err("el archivo cambia sin parar; no se guardó nada".into())
+}
+
+/// Lock exclusivo sobre la carpeta de `path`, si el sistema de archivos lo permite;
+/// se suelta al soltar el valor devuelto.
+fn lock_dir(path: &Path) -> Option<std::fs::File> {
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    let file = std::fs::File::open(dir).ok()?;
+    file.lock().ok()?;
+    Some(file)
 }
 
 /// El archivo de verdad detrás de un enlace simbólico: renombrar sobre el enlace lo rompería.
@@ -492,6 +505,28 @@ mod tests {
         let text = std::fs::read_to_string(&path).unwrap();
         assert!(text.contains("box user"), "{text}");
         assert!(text.contains("box b"), "{text}");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn saves_at_the_same_time_lose_nothing() {
+        let path = scratch("lock");
+        std::fs::write(&path, "pliego 1\n").unwrap();
+        let writers: Vec<_> = (0..4)
+            .map(|t| {
+                let path = path.clone();
+                std::thread::spawn(move || {
+                    for i in 0..50 {
+                        commit(&path, |text| Ok((format!("{text}box t{t}_{i} 0 0 10 10\n"), ()))).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().filter(|l| l.starts_with("box ")).count(), 200);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 
