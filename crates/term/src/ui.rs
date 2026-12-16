@@ -465,7 +465,7 @@ pub fn draw(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs) {
         pill(
             pixmap,
             glyphs,
-            &t.text,
+            &toast_line(glyphs, ui, &t.text),
             ui.width / 2.0,
             12.0 * s,
             s,
@@ -473,7 +473,7 @@ pub fn draw(pixmap: &mut Pixmap, ui: &UiState, glyphs: &mut Glyphs) {
         );
     }
     if let Some(text) = &ui.prompt {
-        let line = prompt_line(text);
+        let line = fit(glyphs, &prompt_line(text), pill_room(ui), 13.0 * s, true);
         pill(pixmap, glyphs, &line, ui.width / 2.0, l.bar[1] - 52.0 * s, s, INK);
     }
 }
@@ -486,15 +486,58 @@ pub fn regions(ui: &UiState, glyphs: &Glyphs) -> Vec<R> {
     out.extend(l.panel);
     out.extend(l.cards.iter().map(|c| c.r));
     if let Some(t) = &ui.toast {
-        out.push(pill_rect(glyphs, &t.text, ui.width, 12.0 * s, s));
+        out.push(pill_rect(
+            glyphs,
+            &toast_line(glyphs, ui, &t.text),
+            ui.width,
+            12.0 * s,
+            s,
+        ));
     }
     if let Some(text) = &ui.prompt {
-        out.push(pill_rect(glyphs, &prompt_line(text), ui.width, l.bar[1] - 52.0 * s, s));
+        let line = fit(glyphs, &prompt_line(text), pill_room(ui), 13.0 * s, true);
+        out.push(pill_rect(glyphs, &line, ui.width, l.bar[1] - 52.0 * s, s));
     }
     let e = 6.0 * s;
     out.into_iter()
         .map(|r| [r[0] - e, r[1] - e, r[2] + 2.0 * e, r[3] + 2.0 * e])
         .collect()
+}
+
+/// Ancho máximo del texto de una burbuja: la pantalla menos márgenes y relleno.
+fn pill_room(ui: &UiState) -> f32 {
+    ui.width - 56.0 * ui.scale
+}
+
+/// El aviso tal como cabe en pantalla: se corta el final.
+fn toast_line(glyphs: &Glyphs, ui: &UiState, text: &str) -> String {
+    fit(glyphs, text, pill_room(ui), 13.0 * ui.scale, false)
+}
+
+/// `text` recortado con «…» para medir como mucho `max`; con `keep_end` se ve el final
+/// (donde se escribe) y si no, el principio.
+fn fit(glyphs: &Glyphs, text: &str, max: f32, size: f32, keep_end: bool) -> String {
+    if glyphs.width(text, size) <= max {
+        return text.to_string();
+    }
+    let mut chars: Vec<char> = text.chars().collect();
+    while !chars.is_empty() {
+        if keep_end {
+            chars.remove(0);
+        } else {
+            chars.pop();
+        }
+        let body: String = chars.iter().collect();
+        let line = if keep_end {
+            format!("…{body}")
+        } else {
+            format!("{body}…")
+        };
+        if glyphs.width(&line, size) <= max {
+            return line;
+        }
+    }
+    "…".into()
 }
 
 /// Rectángulo de una burbuja de texto centrada en la pantalla de ancho `width`.
@@ -1175,6 +1218,22 @@ mod tests {
         };
         draw_overlay(&mut pm, &overlay, 2.0);
         pm.save_png(path).unwrap();
+    }
+
+    #[test]
+    fn a_long_notice_is_cut_to_fit_the_screen() {
+        let glyphs = Glyphs::ui();
+        let long = "surface 1C2A0E52-45C3-8EFE-889925C9887A holds text someone is typing, so nothing was sent. Retry";
+        let size = 13.0;
+        let cut = fit(&glyphs, long, 300.0, size, false);
+        assert!(glyphs.width(&cut, size) <= 300.0, "{cut}");
+        assert!(cut.starts_with("surface") && cut.ends_with('…'), "{cut}");
+        let tail = fit(&glyphs, &format!("@ {long}|"), 300.0, size, true);
+        assert!(
+            glyphs.width(&tail, size) <= 300.0 && tail.starts_with('…') && tail.ends_with("Retry|"),
+            "{tail}"
+        );
+        assert_eq!(fit(&glyphs, "copiado", 300.0, size, false), "copiado");
     }
 
     #[test]
