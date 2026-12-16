@@ -252,12 +252,17 @@ pub enum Host {
 impl Host {
     pub fn detect() -> Host {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-        if let Some(block) = var("REX_BLOCK") {
-            Host::Rex(block)
-        } else if let Some(surface) = var("CMUX_SURFACE_ID") {
-            Host::Cmux(surface)
-        } else {
-            Host::None
+        Host::from_vars(var("REX_BLOCK"), var("CMUX_SURFACE_ID"), var("TERM_PROGRAM"))
+    }
+
+    /// Con las dos variables (una heredada al abrir una app desde la otra), manda la terminal
+    /// que corre de verdad: Rex pone `TERM_PROGRAM=rex`.
+    fn from_vars(rex: Option<String>, cmux: Option<String>, term: Option<String>) -> Host {
+        match (rex, cmux) {
+            (Some(_), Some(surface)) if term.as_deref() != Some("rex") => Host::Cmux(surface),
+            (Some(block), _) => Host::Rex(block),
+            (None, Some(surface)) => Host::Cmux(surface),
+            (None, None) => Host::None,
         }
     }
 
@@ -553,6 +558,20 @@ mod tests {
         let image = Pixmap::load_png(&out).unwrap();
         assert_eq!((image.width(), image.height()), (240, 200));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn the_terminal_in_use_wins_when_both_hosts_leak_their_variables() {
+        let pick = |term: &str| Host::from_vars(Some("b1".into()), Some("s1".into()), Some(term.into()));
+        // cmux abierto desde Rex hereda REX_BLOCK; Rex abierto desde cmux hereda CMUX_SURFACE_ID.
+        assert_eq!(pick("ghostty"), Host::Cmux("s1".into()));
+        assert_eq!(pick("rex"), Host::Rex("b1".into()));
+        assert_eq!(Host::from_vars(Some("b1".into()), None, None), Host::Rex("b1".into()));
+        assert_eq!(
+            Host::from_vars(None, Some("s1".into()), Some("rex".into())),
+            Host::Cmux("s1".into())
+        );
+        assert_eq!(Host::from_vars(None, None, Some("rex".into())), Host::None);
     }
 
     #[test]
