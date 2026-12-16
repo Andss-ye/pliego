@@ -331,8 +331,9 @@ impl Host {
                 to_vec(&["rex", "send", "-b", block, "\r"]),
             ],
             Host::Cmux(surface) => vec![
-                to_vec(&["cmux", "send", "--surface", surface, text]),
-                to_vec(&["cmux", "send-key", "--surface", surface, "enter"]),
+                // Sin --force, cmux no envía si cree que hay un borrador (confunde el texto de ejemplo de Claude).
+                to_vec(&["cmux", "send", "--force", "--surface", surface, text]),
+                to_vec(&["cmux", "send-key", "--force", "--surface", surface, "enter"]),
             ],
             Host::None => Vec::new(),
         }
@@ -587,6 +588,8 @@ mod tests {
         assert_eq!(rex.send_commands("hola")[1].last().unwrap(), "\r");
         assert_eq!(Host::from_agent("rex:block:1"), rex);
         assert_eq!(Host::from_agent(&cmux.agent().unwrap()), cmux);
+        let sends = cmux.send_commands("hola");
+        assert!(sends.iter().all(|c| c.contains(&"--force".to_string())), "{sends:?}");
         assert!(Host::None.split_command(&viewer, Path::new("/")).is_none());
     }
 
