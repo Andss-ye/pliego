@@ -673,7 +673,7 @@ checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pliego"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "crossterm",
  "flate2",
@@ -685,14 +685,14 @@ dependencies = [
 
 [[package]]
 name = "pliego-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "pliego-render"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "fontdue",
  "getrandom",
