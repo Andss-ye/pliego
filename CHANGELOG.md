@@ -9,9 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.1](https://github.com/Andss-ye/pliego/compare/v0.1.0...v0.1.1) - 2026-12-16
 
+### Changed
+
+- licencia: la app y el render pasan a AGPL-3.0-or-later; el formato `.pliego` (pliego-core) sigue en MIT. La 0.1.0 queda en MIT.
+
 ### Fixed
 
 - lock al guardar para no perder un cambio simultáneo
+- avisos de licencia de terceros (`THIRD_PARTY_LICENSES.md`, OFL de las fuentes) en cada archivo del release
 
 ## [0.1.0](https://github.com/Andss-ye/pliego/releases/tag/v0.1.0) - 2026-12-14
 
