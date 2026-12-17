@@ -44,6 +44,8 @@ pub struct App {
     pub wants_quit: bool,
     /// Sin gráficos Kitty: el tablero va en caracteres Braille y sin barra ni panel.
     pub braille: bool,
+    /// Colocar las imágenes solo en celdas enteras (herdr).
+    pub whole_cells: bool,
     /// Letra de la interfaz.
     glyphs: Glyphs,
     pub editor: Editor,
@@ -90,6 +92,7 @@ impl App {
             context: None,
             wants_quit: false,
             braille: false,
+            whole_cells: false,
             glyphs: Glyphs::ui(),
             editor: Editor::default(),
             ui_hover: None,
@@ -730,10 +733,11 @@ impl App {
             scale,
             screen,
             cell: self.cell,
+            whole_cells: self.whole_cells,
         };
         self.tiles.frame(&frame, &mut self.renderer, &mut bytes);
         self.ui_layer
-            .frame(&ui, &mut self.glyphs, screen, self.cell, &mut bytes);
+            .frame(&ui, &mut self.glyphs, screen, self.cell, self.whole_cells, &mut bytes);
         let drawn = Instant::now();
         if bytes.len() == 8 {
             return Ok(());
