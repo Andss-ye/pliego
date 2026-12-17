@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.3](https://github.com/Andss-ye/pliego/compare/v0.1.2...v0.1.3) - 2026-12-17
+
+### Added
+
+- el tablero se encuadra solo mientras el agente dibuja
+- soporte de herdr
+- mosaicos recortados a celdas enteras
+- interfaz, mensajes al agente y skill en inglés
+
 ## [0.1.2](https://github.com/Andss-ye/pliego/compare/v0.1.1...v0.1.2) - 2026-12-17
 
 ### Changed
