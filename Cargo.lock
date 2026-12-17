@@ -680,6 +680,7 @@ dependencies = [
  "notify",
  "pliego-core",
  "pliego-render",
+ "serde_json",
  "tiny-skia",
 ]
 

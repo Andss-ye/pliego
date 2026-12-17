@@ -1,5 +1,5 @@
 //! Modo Braille: el tablero en caracteres de texto para terminales sin gráficos Kitty
-//! (tmux, herdr, Terminal.app). Cada celda es un carácter Braille de 2 × 4 puntos con dos
+//! (tmux, Terminal.app). Cada celda es un carácter Braille de 2 × 4 puntos con dos
 //! colores: el de los puntos (lo oscuro de la celda) y el de fondo (lo claro).
 
 use std::fmt::Write as _;

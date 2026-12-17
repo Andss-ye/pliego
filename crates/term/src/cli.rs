@@ -244,18 +244,27 @@ fn pipe(tool: &str, args: &[&str], input: &[u8]) -> Result<(), String> {
 pub enum Host {
     Rex(String),
     Cmux(String),
+    Herdr(String),
     None,
 }
 
 impl Host {
     pub fn detect() -> Host {
         let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
-        Host::from_vars(var("REX_BLOCK"), var("CMUX_SURFACE_ID"), var("TERM_PROGRAM"))
+        Host::from_vars(
+            var("REX_BLOCK"),
+            var("CMUX_SURFACE_ID"),
+            var("HERDR_PANE_ID").filter(|_| crate::kitty::in_herdr()),
+            var("TERM_PROGRAM"),
+        )
     }
 
-    /// Con las dos variables (una heredada al abrir una app desde la otra), manda la terminal
-    /// que corre de verdad: Rex pone `TERM_PROGRAM=rex`.
-    fn from_vars(rex: Option<String>, cmux: Option<String>, term: Option<String>) -> Host {
+    /// Con varias variables (heredadas al abrir una app desde otra), manda la terminal que
+    /// corre de verdad: Rex pone `TERM_PROGRAM=rex` y herdr, `TERM_PROGRAM=herdr`.
+    fn from_vars(rex: Option<String>, cmux: Option<String>, herdr: Option<String>, term: Option<String>) -> Host {
+        if let Some(pane) = herdr.filter(|_| term.as_deref() == Some("herdr")) {
+            return Host::Herdr(pane);
+        }
         match (rex, cmux) {
             (Some(_), Some(surface)) if term.as_deref() != Some("rex") => Host::Cmux(surface),
             (Some(block), _) => Host::Rex(block),
@@ -269,6 +278,7 @@ impl Host {
         match self {
             Host::Rex(block) => Some(format!("rex:{block}")),
             Host::Cmux(surface) => Some(format!("cmux:{surface}")),
+            Host::Herdr(pane) => Some(format!("herdr:{pane}")),
             Host::None => None,
         }
     }
@@ -277,11 +287,13 @@ impl Host {
         match agent.split_once(':') {
             Some(("rex", block)) => Host::Rex(block.into()),
             Some(("cmux", surface)) => Host::Cmux(surface.into()),
+            Some(("herdr", pane)) => Host::Herdr(pane.into()),
             _ => Host::None,
         }
     }
 
     /// Comando que abre `viewer` en un panel a la derecha de este, sin quitarle el foco.
+    /// En herdr solo crea el panel; lo que corre en él lo pone `after_split`.
     pub fn split_command(&self, viewer: &[String], cwd: &Path) -> Option<Vec<String>> {
         let cwd = cwd.to_string_lossy().into_owned();
         match self {
@@ -316,8 +328,38 @@ impl Host {
                 .map(String::from)
                 .into(),
             ),
+            Host::Herdr(pane) => Some(
+                [
+                    "herdr",
+                    "pane",
+                    "split",
+                    pane,
+                    "--direction",
+                    "right",
+                    "--no-focus",
+                    "--right-click",
+                    "pane",
+                    "--cwd",
+                    &cwd,
+                ]
+                .map(String::from)
+                .into(),
+            ),
             Host::None => None,
         }
+    }
+
+    /// Comando que falta después de dividir, según la respuesta de `split_command`.
+    /// Con `exec`, el panel se cierra al salir del tablero.
+    pub fn after_split(&self, answer: &str, viewer: &[String]) -> Result<Option<Vec<String>>, String> {
+        let Host::Herdr(_) = self else { return Ok(None) };
+        let answer: serde_json::Value =
+            serde_json::from_str(answer).map_err(|e| format!("could not read the answer from herdr: {e}"))?;
+        let pane = answer["result"]["pane"]["pane_id"]
+            .as_str()
+            .ok_or("herdr did not say which pane it created")?;
+        let line = format!("exec {}", shell_line(viewer));
+        Ok(Some(["herdr", "pane", "run", pane, &line].map(String::from).into()))
     }
 
     /// Comandos que escriben `text` en el panel del agente y lo envían con Enter.
@@ -333,6 +375,7 @@ impl Host {
                 to_vec(&["cmux", "send", "--force", "--surface", surface, text]),
                 to_vec(&["cmux", "send-key", "--force", "--surface", surface, "enter"]),
             ],
+            Host::Herdr(pane) => vec![to_vec(&["herdr", "pane", "run", pane, text])],
             Host::None => Vec::new(),
         }
     }
@@ -347,7 +390,12 @@ fn shell_line(args: &[String]) -> String {
 }
 
 pub fn run(cmd: &[String]) -> Result<String, String> {
-    let output = Command::new(&cmd[0])
+    // herdr dice en cada panel qué binario lo maneja: puede no estar en el PATH.
+    let program = match std::env::var_os("HERDR_BIN_PATH") {
+        Some(path) if cmd[0] == "herdr" => path,
+        _ => cmd[0].clone().into(),
+    };
+    let output = Command::new(program)
         .args(&cmd[1..])
         .output()
         .map_err(|e| format!("could not run {}: {e}", cmd[0]))?;
@@ -388,7 +436,13 @@ pub fn open(path: &Path) -> Result<bool, String> {
     let Some(cmd) = host.split_command(&viewer, cwd) else {
         return Ok(false);
     };
-    run(&cmd)?;
+    let answer = run(&cmd)?;
+    if let Some(cmd) = host.after_split(&answer, &viewer)? {
+        // Si el tablero no arranca, el panel recién creado no queda vacío en pantalla.
+        run(&cmd).inspect_err(|_| {
+            let _ = run(&["herdr", "pane", "close", &cmd[3]].map(String::from));
+        })?;
+    }
     println!("opened on the right: {}", path.display());
     Ok(true)
 }
@@ -560,17 +614,35 @@ mod tests {
     }
 
     #[test]
-    fn the_terminal_in_use_wins_when_both_hosts_leak_their_variables() {
-        let pick = |term: &str| Host::from_vars(Some("b1".into()), Some("s1".into()), Some(term.into()));
+    fn the_terminal_in_use_wins_when_the_hosts_leak_their_variables() {
+        let all = |term: Option<&str>| {
+            Host::from_vars(
+                Some("b1".into()),
+                Some("s1".into()),
+                Some("w1:p1".into()),
+                term.map(String::from),
+            )
+        };
+        let pick = |term: &str| all(Some(term));
+        // herdr corre dentro de otra terminal y hereda sus variables.
+        assert_eq!(pick("herdr"), Host::Herdr("w1:p1".into()));
+        // Una terminal abierta desde herdr hereda HERDR_PANE_ID.
+        assert_eq!(
+            Host::from_vars(None, None, Some("w1:p1".into()), Some("ghostty".into())),
+            Host::None
+        );
         // cmux abierto desde Rex hereda REX_BLOCK; Rex abierto desde cmux hereda CMUX_SURFACE_ID.
         assert_eq!(pick("ghostty"), Host::Cmux("s1".into()));
         assert_eq!(pick("rex"), Host::Rex("b1".into()));
-        assert_eq!(Host::from_vars(Some("b1".into()), None, None), Host::Rex("b1".into()));
         assert_eq!(
-            Host::from_vars(None, Some("s1".into()), Some("rex".into())),
+            Host::from_vars(Some("b1".into()), None, None, None),
+            Host::Rex("b1".into())
+        );
+        assert_eq!(
+            Host::from_vars(None, Some("s1".into()), None, Some("rex".into())),
             Host::Cmux("s1".into())
         );
-        assert_eq!(Host::from_vars(None, None, Some("rex".into())), Host::None);
+        assert_eq!(Host::from_vars(None, None, None, Some("rex".into())), Host::None);
     }
 
     #[test]
@@ -589,6 +661,29 @@ mod tests {
         let sends = cmux.send_commands("hola");
         assert!(sends.iter().all(|c| c.contains(&"--force".to_string())), "{sends:?}");
         assert!(Host::None.split_command(&viewer, Path::new("/")).is_none());
+    }
+
+    #[test]
+    fn herdr_splits_first_and_then_runs_the_board_in_the_new_pane() {
+        let viewer = vec!["/bin/pliego".to_string(), "/a b/t.pliego".to_string()];
+        let herdr = Host::Herdr("w1:p1".into());
+        let split = herdr.split_command(&viewer, Path::new("/a b")).unwrap();
+        assert_eq!(&split[..4], ["herdr", "pane", "split", "w1:p1"]);
+        assert!(split.ends_with(&["--cwd".into(), "/a b".into()]), "{split:?}");
+        // Sin esto, herdr se queda con el clic derecho y el menú de la figura no sale.
+        assert!(split.windows(2).any(|w| w == ["--right-click", "pane"]), "{split:?}");
+        let answer = r#"{"id":"x","result":{"pane":{"cwd":"/a b","pane_id":"w1:p2"},"type":"pane_info"}}"#;
+        assert_eq!(
+            herdr.after_split(answer, &viewer).unwrap().unwrap(),
+            ["herdr", "pane", "run", "w1:p2", "exec '/bin/pliego' '/a b/t.pliego'"]
+        );
+        assert!(herdr.after_split("nada", &viewer).is_err());
+        assert!(Host::Rex("b".into()).after_split("", &viewer).unwrap().is_none());
+        assert_eq!(
+            herdr.send_commands("hola"),
+            vec![vec!["herdr", "pane", "run", "w1:p1", "hola"]]
+        );
+        assert_eq!(Host::from_agent(&herdr.agent().unwrap()), herdr);
     }
 
     #[test]
