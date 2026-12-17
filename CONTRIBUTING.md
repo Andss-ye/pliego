@@ -2,11 +2,9 @@
 
 Issues and pull requests are welcome.
 
-## Before your first pull request
+## License of contributions
 
-Sign the [Contributor License Agreement](CLA.md). When you open your first pull request, the CLA Assistant bot posts a link; signing takes one click with your GitHub account and covers all your future contributions. A pull request cannot be merged until the CLA is signed.
-
-You keep the copyright of your work. The CLA lets the project use it under the AGPL and under other licenses, such as commercial licenses.
+No agreement to sign. By opening a pull request, you agree that your contribution is licensed under the [MIT license](LICENSE), like the rest of the project.
 
 ## Pull requests
 
