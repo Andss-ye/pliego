@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.2](https://github.com/Andss-ye/pliego/compare/v0.1.1...v0.1.2) - 2026-12-17
+
+### Fixed
+
+- un pedido de @ que no se pudo enviar queda escrito
+- avisos y pedidos largos se recortan para caber en pantalla
+- @ en cmux envía aunque cmux crea que hay un borrador
+- pliego open usa el host de la terminal en uso
+
 ## [0.1.1](https://github.com/Andss-ye/pliego/compare/v0.1.0...v0.1.1) - 2026-12-16
 
 ### Changed
