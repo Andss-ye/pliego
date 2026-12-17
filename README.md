@@ -1,5 +1,9 @@
 # pliego
 
+![An agent draws a checkout flow on a pliego board, then the mouse drags a box and its arrows follow](docs/demo.gif)
+
+> **Early development.** Things change and break. Feedback, issues and ideas are welcome.
+
 A hand-drawn whiteboard that runs natively in your terminal. Sketch, ink and clean styles, mouse and keyboard, and a plain-text file format that coding agents can write.
 
 - **Native and light:** Rust, no browser. 0 % CPU at rest, under 30 MB of RAM with 200 shapes, a binary under 2 MB.
@@ -9,17 +13,34 @@ A hand-drawn whiteboard that runs natively in your terminal. Sketch, ink and cle
 
 ## Install
 
-macOS and Linux (arm64 and x86_64; any glibc, or musl):
+**1. The app** (macOS and Linux, arm64 and x86_64; any glibc, or musl):
 
 ```sh
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/Andss-ye/pliego/releases/latest/download/pliego-installer.sh | sh
 ```
 
-It installs `pliego` and `pliego-update` in `~/.local/bin`. Once a day, when you open a board, pliego runs `pliego-update` in the background; the new version is ready the next time you open it. Set `PLIEGO_NO_UPDATE=1` to turn it off.
+It installs `pliego` and `pliego-update` in `~/.local/bin`. Once a day, when you open a board, pliego runs `pliego-update` in the background; the new version is ready the next time you open it. Set `PLIEGO_NO_UPDATE=1` to turn it off. From source: `cargo install --path crates/term` (no automatic updates).
 
-From source: `cargo install --path crates/term` (no automatic updates).
+**2. The agent skill**, so your agent knows how to draw (Claude Code, Cursor, Codex and [other agents](https://skills.sh)):
+
+```sh
+npx skills add Andss-ye/pliego
+```
+
+**3. Your terminal:**
+
+- **Rex:** `pliego rex install` adds **Pliego: open board** to the command palette.
+- **cmux and herdr:** nothing to set up; `pliego open` splits the pane for you.
 
 ## Use
+
+Ask your agent: *"draw our checkout flow in pliego"*. The board opens next to it and fills in as the agent writes.
+
+Then work on it together: move boxes with the mouse (arrows follow), sketch a box, select it and press `@` to ask the agent for a change right there.
+
+Tools are on the number keys (1–0), `H` is the hand, `F` fits the drawing.
+
+From the shell:
 
 ```sh
 pliego board.pliego          # open the board in this pane
@@ -32,7 +53,10 @@ END
 pliego export board.pliego board.svg
 ```
 
-Tools are on the number keys (1–0), `H` is the hand, `F` fits the drawing, `@` sends a request with the selection to the agent next to the board.
+## Next
+
+- A pliego board inside [leaf](https://github.com/Andss-ye/leaf), the terminal reader.
+- pliego on the web, from the same core built for WebAssembly.
 
 ## Format
 
