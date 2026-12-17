@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.1.2](https://github.com/Andss-ye/pliego/compare/v0.1.1...v0.1.2) - 2026-12-17
 
+### Changed
+
+- licencia: todo pliego pasa a MIT y se quita el CLA; la 0.1.1 fue la única versión AGPL-3.0-or-later.
+
 ### Fixed
 
 - un pedido de @ que no se pudo enviar queda escrito
