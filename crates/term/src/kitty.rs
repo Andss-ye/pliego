@@ -17,8 +17,44 @@ pub fn supported() -> bool {
     }
     let term = var("TERM");
     matches!(var("TERM_PROGRAM").as_str(), "rex" | "ghostty" | "WezTerm" | "kitty")
+        || in_herdr()
         || term.contains("kitty")
         || term.contains("ghostty")
+}
+
+/// Si este panel es de herdr. Estira cada imagen hasta llenar las celdas que toca: ahí solo
+/// van celdas enteras.
+pub fn in_herdr() -> bool {
+    let var = |k: &str| std::env::var(k).unwrap_or_default();
+    is_herdr(
+        &var("TERM_PROGRAM"),
+        &var("TERM"),
+        std::env::var_os("KITTY_WINDOW_ID").is_some(),
+    )
+}
+
+/// kitty y Alacritty no ponen `TERM_PROGRAM`: abiertas desde herdr heredan el suyo.
+fn is_herdr(program: &str, term: &str, kitty_window: bool) -> bool {
+    program == "herdr" && !kitty_window && !term.contains("kitty") && !term.contains("alacritty")
+}
+
+/// Pregunta a la terminal si muestra imágenes. Solo para terminales que responden a DA1, que
+/// cierra la respuesta; con la entrada en modo crudo y antes de leer teclas.
+pub fn answers_graphics(out: &mut impl std::io::Write) -> std::io::Result<bool> {
+    use std::io::Read as _;
+    out.write_all(b"\x1b_Gi=31,s=1,v=1,a=q,t=d,f=24;AAAA\x1b\\\x1b[c")?;
+    out.flush()?;
+    let mut tty = std::fs::File::open("/dev/tty")?;
+    let (mut reply, mut byte) = (Vec::new(), [0]);
+    while !(reply.ends_with(b"c") && reply.windows(3).any(|w| w == b"\x1b[?")) {
+        tty.read_exact(&mut byte)?;
+        reply.push(byte[0]);
+    }
+    Ok(says_ok(&reply))
+}
+
+fn says_ok(reply: &[u8]) -> bool {
+    reply.windows(9).any(|w| w == b"_Gi=31;OK")
 }
 
 /// Bytes que suben `rgba` como la imagen `id` sin mostrarla; `place` la pone en pantalla.
@@ -111,6 +147,21 @@ fn base64(bytes: &[u8], out: &mut Vec<u8>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_terminal_opened_from_herdr_is_not_herdr() {
+        assert!(is_herdr("herdr", "xterm-256color", false));
+        assert!(!is_herdr("ghostty", "xterm-ghostty", false));
+        assert!(!is_herdr("herdr", "alacritty", false));
+        assert!(!is_herdr("herdr", "xterm-256color", true), "kitty con otro TERM");
+    }
+
+    #[test]
+    fn only_an_ok_to_the_query_counts_as_graphics() {
+        assert!(says_ok(b"\x1b_Gi=31;OK\x1b\\\x1b[?62;22c"));
+        assert!(!says_ok(b"\x1b_Gi=31;ENOTSUPPORTED\x1b\\\x1b[?62;22c"));
+        assert!(!says_ok(b"\x1b[?62;22c"));
+    }
 
     #[test]
     fn base64_matches_the_standard() {

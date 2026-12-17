@@ -32,7 +32,7 @@ enum Message {
 
 const USAGE: &str = "usage:
   pliego <file>               open the board in this pane
-  pliego open <file>          open it in a pane on the right (Rex or cmux)
+  pliego open <file>          open it in a pane on the right (Rex, cmux or herdr)
   pliego add <file>           add the lines read from standard input
   pliego png <file> [png]     save an image of the board and print its path
   pliego export <file> <out.png|svg|excalidraw>
@@ -148,6 +148,11 @@ fn run(path: PathBuf, agent: Option<String>) -> io::Result<()> {
         .filter(|c| !c.is_control())
         .collect();
     write!(out, "\x1b]2;{name} · pliego\x07")?;
+    // Sin gráficos Kitty (o con PLIEGO_BRAILLE=1) el tablero va en caracteres Braille.
+    let herdr = kitty::in_herdr();
+    let braille = !kitty::supported()
+        || std::env::var_os("PLIEGO_BRAILLE").is_some_and(|v| v == "1")
+        || (herdr && !kitty::answers_graphics(&mut out)?);
     // La lectura de teclas empieza después de la consulta del teclado: las dos leen la misma entrada.
     let input = input_tx;
     std::thread::spawn(move || {
@@ -158,8 +163,6 @@ fn run(path: PathBuf, agent: Option<String>) -> io::Result<()> {
         }
     });
 
-    // Sin gráficos Kitty (o con PLIEGO_BRAILLE=1) el tablero va en caracteres Braille.
-    let braille = !kitty::supported() || std::env::var_os("PLIEGO_BRAILLE").is_some_and(|v| v == "1");
     // Mouse en píxeles: el arrastre sigue a la mano sin saltar de celda en celda.
     let pixel_mouse = !braille;
     if pixel_mouse {
@@ -174,6 +177,7 @@ fn run(path: PathBuf, agent: Option<String>) -> io::Result<()> {
 
     let mut app = App::new(path, pixel_mouse);
     app.braille = braille;
+    app.whole_cells = herdr;
     app.agent = agent.map(|a| cli::Host::from_agent(&a));
     if let Some(version) = update::start() {
         app.notify(format!("pliego was updated to {version}"));
