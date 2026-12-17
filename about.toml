@@ -3,9 +3,3 @@ targets = ["aarch64-apple-darwin", "x86_64-apple-darwin", "aarch64-unknown-linux
 ignore-build-dependencies = true
 ignore-dev-dependencies = true
 
-# Solo pliego es AGPL: una dependencia AGPL de afuera tiene que fallar aquí.
-[pliego]
-accepted = ["AGPL-3.0-or-later"]
-
-[pliego-render]
-accepted = ["AGPL-3.0-or-later"]
