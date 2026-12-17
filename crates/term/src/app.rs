@@ -150,7 +150,7 @@ impl App {
         let pending = self.pending.clone();
         let mut refused: Option<String> = None;
         let result = cli::commit(&self.path, |text| {
-            let base = parse(text).map_err(|e| format!("sin guardar: el archivo tiene un error en la {e}"))?;
+            let base = parse(text).map_err(|e| format!("not saved: the file has an error on {e}"))?;
             refused = None;
             let mut doc = base.clone();
             for change in &pending {
@@ -164,7 +164,7 @@ impl App {
                     apply(&mut next, change);
                     match write(&next) {
                         Ok(_) => doc = next,
-                        Err(e) => refused = Some(format!("no se guardó un cambio: {e}")),
+                        Err(e) => refused = Some(format!("one change was not saved: {e}")),
                     }
                 }
             }
@@ -194,7 +194,7 @@ impl App {
             return true;
         }
         self.quit_armed = true;
-        self.notice = Some("hay cambios sin guardar (el archivo tiene un error): q otra vez sale y los pierde".into());
+        self.notice = Some("unsaved changes (the file has an error): press q again to quit and lose them".into());
         self.notice_until = None;
         false
     }
@@ -279,7 +279,7 @@ impl App {
                     error: true,
                 }),
                 _ if self.editor.label_mode.is_some() => Some(ui::Toast {
-                    text: "arrastra el texto a su lugar".into(),
+                    text: "drag the text into place".into(),
                     error: false,
                 }),
                 _ => None,
@@ -372,7 +372,7 @@ impl App {
             }
             KeyCode::Char('@') => match self.agent {
                 Some(_) => self.prompt = Some(String::new()),
-                None => self.notify("para hablar con el agente, abre con «pliego open» desde su panel"),
+                None => self.notify("to talk to the agent, run `pliego open` from its pane"),
             },
             KeyCode::Left if self.editor.selected.is_empty() => self.pan(-step, 0.0),
             KeyCode::Right if self.editor.selected.is_empty() => self.pan(step, 0.0),
@@ -399,7 +399,7 @@ impl App {
                 let text = self.prompt.take().unwrap_or_default();
                 if !text.trim().is_empty() {
                     match self.send(&text) {
-                        Ok(()) => self.notify("pedido enviado al agente"),
+                        Ok(()) => self.notify("sent to the agent"),
                         Err(e) => {
                             // El pedido queda escrito para volver a enviarlo con Enter.
                             self.prompt = Some(text);
@@ -417,13 +417,13 @@ impl App {
     pub fn request(&self, text: &str) -> String {
         let selection = match self.editor.selected.as_slice() {
             [] => String::new(),
-            ids => format!(" · selección: {}", ids.join(", ")),
+            ids => format!(" · selection: {}", ids.join(", ")),
         };
         format!("[pliego {}{selection}] {}", self.path.display(), text.trim())
     }
 
     fn send(&self, text: &str) -> Result<(), String> {
-        let host = self.agent.as_ref().ok_or("sin panel de agente")?;
+        let host = self.agent.as_ref().ok_or("no agent pane")?;
         for cmd in host.send_commands(&self.request(text)) {
             cli::run(&cmd)?;
         }
@@ -580,7 +580,7 @@ impl App {
                     self.path.with_extension(ext)
                 };
                 let notice = match cli::export(&self.doc, &out) {
-                    Ok(()) => format!("exportado en {}", out.display()),
+                    Ok(()) => format!("exported to {}", out.display()),
                     Err(e) => e,
                 };
                 self.notify(notice);
@@ -591,14 +591,14 @@ impl App {
                     _ => (cli::Clip::Svg, "SVG"),
                 };
                 let notice = match cli::copy(&self.doc, selection.as_deref(), clip) {
-                    Ok(()) => format!("copiado como {name}"),
+                    Ok(()) => format!("copied as {name}"),
                     Err(e) => e,
                 };
                 self.notify(notice);
             }
             Command::Agent => match self.agent {
                 Some(_) => self.prompt = Some(String::new()),
-                None => self.notify("para hablar con el agente, abre con «pliego open» desde su panel"),
+                None => self.notify("to talk to the agent, run `pliego open` from its pane"),
             },
             Command::Quit => self.wants_quit = self.wants_to_quit(),
             Command::MoveLabel => self.editor.label_mode = self.editor.selected.first().cloned(),
@@ -787,7 +787,10 @@ mod tests {
         assert_eq!(app.prompt.as_deref(), Some("aqu"));
         assert_eq!(app.request("conecta esto"), "[pliego /tmp/auth.pliego] conecta esto");
         app.editor.selected = vec!["api".into(), "db".into()];
-        assert_eq!(app.request("une"), "[pliego /tmp/auth.pliego · selección: api, db] une");
+        assert_eq!(
+            app.request("join"),
+            "[pliego /tmp/auth.pliego · selection: api, db] join"
+        );
         assert_eq!(press(&mut app, KeyCode::Esc), Some(true));
         assert_eq!(app.prompt, None);
     }
@@ -891,7 +894,7 @@ mod tests {
         app.editor.selected = vec!["a".into()];
         app.key(KeyEvent::new(KeyCode::Delete, KeyModifiers::NONE));
         assert_eq!(press(&mut app, KeyCode::Char('q')), Some(true));
-        assert!(app.notice.as_deref().unwrap_or("").contains("sin guardar"));
+        assert!(app.notice.as_deref().unwrap_or("").contains("unsaved"));
         assert_eq!(press(&mut app, KeyCode::Char('q')), None);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
@@ -1082,7 +1085,7 @@ mod tests {
             .step_by(4)
             .flat_map(|y| (0..300u16).step_by(4).map(move |x| (x, y)))
             .find(|&(x, y)| ui::hit(&app.ui_state(), x as f32, y as f32) == Some(UiAction::Run(Command::Fit)))
-            .expect("«Encajar todo» está en el menú");
+            .expect("«Fit all» está en el menú");
         click(&mut app, fit.0, fit.1);
         assert!(app.view.x < 100.0, "encajó el tablero");
         assert!(!app.ui_state().menu, "el menú se cierra al elegir");
@@ -1091,16 +1094,16 @@ mod tests {
     #[test]
     fn a_notice_goes_away_by_itself_and_an_error_stays() {
         let mut app = app();
-        app.notify("copiado como PNG");
-        assert_eq!(app.ui_state().toast.map(|t| t.text), Some("copiado como PNG".into()));
+        app.notify("copied as PNG");
+        assert_eq!(app.ui_state().toast.map(|t| t.text), Some("copied as PNG".into()));
         let at = app.deadline().expect("hay que despertar para quitarlo");
         assert!(!app.expire(at - std::time::Duration::from_millis(1)));
         assert!(app.expire(at));
         assert!(app.ui_state().toast.is_none());
         assert!(app.deadline().is_none(), "sin aviso no se despierta: CPU 0 en reposo");
-        app.error = Some("sin guardar: error en la línea 3".into());
+        app.error = Some("not saved: error on line 3".into());
         let toast = app.ui_state().toast.unwrap();
-        assert!(toast.error && toast.text.contains("línea 3"));
+        assert!(toast.error && toast.text.contains("line 3"));
         assert!(app.deadline().is_none());
     }
 
@@ -1157,7 +1160,7 @@ mod tests {
             !app.expire(Instant::now() + std::time::Duration::from_secs(60)),
             "el aviso de salir no se va solo"
         );
-        assert!(app.notice.as_deref().unwrap_or("").contains("sin guardar"));
+        assert!(app.notice.as_deref().unwrap_or("").contains("unsaved"));
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 

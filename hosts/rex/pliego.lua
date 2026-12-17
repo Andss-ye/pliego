@@ -1,4 +1,4 @@
--- pliego en Rex: «Pliego: abrir tablero» en la paleta abre un tablero a la derecha del
+-- pliego en Rex: «Pliego: open board» en la paleta abre un tablero a la derecha del
 -- panel actual. La tecla @ del tablero escribe en ese panel, donde suele estar el agente.
 
 local M = {}
@@ -26,15 +26,15 @@ function M.setup(opts)
 
   rex.action{
     name = "pliego_open",
-    title = "Pliego: abrir tablero",
-    description = "Abre tablero.pliego de esta carpeta a la derecha (lo crea si no existe)."
-      .. " En el tablero, @ le pide un dibujo al agente de este panel.",
+    title = "Pliego: open board",
+    description = "Opens board.pliego from this folder on the right (creates it if missing)."
+      .. " On the board, @ asks the agent in this pane for a drawing.",
     category = "Pliego",
     keywords = "pliego tablero pizarra whiteboard board diagrama dibujo draw excalidraw tldraw wireframe",
     args = { path = "string?" },
     run = function(ctx, args)
       local dir = cwd(ctx) or os.getenv("HOME") or "/"
-      local path = (args and args.path) or "tablero.pliego"
+      local path = (args and args.path) or "board.pliego"
       if path:sub(1, 1) ~= "/" then path = dir .. "/" .. path end
       local command = { bin, path }
       if ctx.block_id ~= nil then
@@ -54,7 +54,7 @@ function M.setup(opts)
           layout = layout,
         }
       end
-      if err ~= nil then error("pliego: no se pudo abrir el panel: " .. tostring(err), 0) end
+      if err ~= nil then error("pliego: could not open the pane: " .. tostring(err), 0) end
     end,
   }
 end
