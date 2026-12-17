@@ -25,14 +25,14 @@ pub fn commit<T>(path: &Path, mut change: impl FnMut(&str) -> Result<(String, T)
         let before = read_or_new(path)?;
         let (text, result) = change(&before)?;
         let tmp = temporary(path);
-        std::fs::write(&tmp, &text).map_err(|e| format!("no se pudo escribir {}: {e}", tmp.display()))?;
+        std::fs::write(&tmp, &text).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
         if read_or_new(path)? == before {
-            std::fs::rename(&tmp, path).map_err(|e| format!("no se pudo guardar {}: {e}", path.display()))?;
+            std::fs::rename(&tmp, path).map_err(|e| format!("could not save {}: {e}", path.display()))?;
             return Ok(result);
         }
         let _ = std::fs::remove_file(&tmp);
     }
-    Err("el archivo cambia sin parar; no se guardó nada".into())
+    Err("the file keeps changing; nothing was saved".into())
 }
 
 /// Lock exclusivo sobre la carpeta de `path`, si el sistema de archivos lo permite;
@@ -64,7 +64,7 @@ fn read_or_new(path: &Path) -> Result<String, String> {
     match std::fs::read_to_string(path) {
         Ok(text) => Ok(text),
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok("pliego 1\n".into()),
-        Err(e) => Err(format!("no se pudo leer {}: {e}", path.display())),
+        Err(e) => Err(format!("could not read {}: {e}", path.display())),
     }
 }
 
@@ -92,7 +92,7 @@ pub fn png(path: &Path, out: Option<PathBuf>) -> Result<PathBuf, String> {
 }
 
 fn read_doc(path: &Path) -> Result<Doc, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("no se pudo leer {}: {e}", path.display()))?;
+    let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
     parse(&text).map_err(|e| e.to_string())
 }
 
@@ -121,8 +121,7 @@ fn render_png(doc: &Doc, only: Option<&[String]>) -> Result<Pixmap, String> {
     let (x0, y0, x1, y1) = board_bounds(&doc).unwrap_or((0.0, 0.0, 1.0, 1.0));
     let (w, h) = (x1 - x0 + 2.0 * MARGIN, y1 - y0 + 2.0 * MARGIN);
     let zoom = (MAX_SIDE / w).min(MAX_SIDE / h).min(1.0);
-    let mut pixmap =
-        Pixmap::new((w * zoom).ceil() as u32, (h * zoom).ceil() as u32).ok_or("el tablero no tiene tamaño")?;
+    let mut pixmap = Pixmap::new((w * zoom).ceil() as u32, (h * zoom).ceil() as u32).ok_or("the board has no size")?;
     let view = View {
         x: x0 - MARGIN,
         y: y0 - MARGIN,
@@ -135,20 +134,19 @@ fn render_png(doc: &Doc, only: Option<&[String]>) -> Result<Pixmap, String> {
 fn save_png(doc: &Doc, only: Option<&[String]>, out: &Path) -> Result<(), String> {
     render_png(doc, only)?
         .save_png(out)
-        .map_err(|e| format!("no se pudo guardar {}: {e}", out.display()))
+        .map_err(|e| format!("could not save {}: {e}", out.display()))
 }
 
 /// Guarda el tablero como PNG, SVG o `.excalidraw` según la extensión de `out`.
 pub fn export(doc: &Doc, out: &Path) -> Result<(), String> {
-    let write =
-        |text: String| std::fs::write(out, text).map_err(|e| format!("no se pudo guardar {}: {e}", out.display()));
+    let write = |text: String| std::fs::write(out, text).map_err(|e| format!("could not save {}: {e}", out.display()));
     match out.extension().and_then(|e| e.to_str()) {
         Some("png") => save_png(doc, None, out),
-        Some("svg") => write(svg(doc, None).ok_or("el tablero está vacío")?),
+        Some("svg") => write(svg(doc, None).ok_or("the board is empty")?),
         Some("excalidraw") => write(to_excalidraw(doc)),
         Some("pliego") => write(pliego_core::write(doc).map_err(|e| e.to_string())?),
         _ => Err(format!(
-            "formato desconocido: {} (usa .png, .svg, .excalidraw o .pliego)",
+            "unknown format: {} (use .png, .svg, .excalidraw or .pliego)",
             out.display()
         )),
     }
@@ -161,14 +159,14 @@ pub fn export_file(path: &Path, out: &Path) -> Result<(), String> {
 
 /// `pliego import <a.excalidraw> [b.pliego]`: escribe el tablero y dice cuántos elementos se saltaron.
 pub fn import(path: &Path, out: Option<PathBuf>) -> Result<(PathBuf, usize), String> {
-    let json = std::fs::read_to_string(path).map_err(|e| format!("no se pudo leer {}: {e}", path.display()))?;
+    let json = std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
     let (doc, skipped) = from_excalidraw(&json)?;
     let out = out.unwrap_or_else(|| path.with_extension("pliego"));
     if out.exists() {
-        return Err(format!("{} ya existe: elige otra salida", out.display()));
+        return Err(format!("{} already exists: choose another output", out.display()));
     }
     let text = pliego_core::write(&doc).map_err(|e| e.to_string())?;
-    std::fs::write(&out, text).map_err(|e| format!("no se pudo guardar {}: {e}", out.display()))?;
+    std::fs::write(&out, text).map_err(|e| format!("could not save {}: {e}", out.display()))?;
     Ok((out, skipped))
 }
 
@@ -183,7 +181,7 @@ pub enum Clip {
 pub fn copy(doc: &Doc, only: Option<&[String]>, clip: Clip) -> Result<(), String> {
     match clip {
         Clip::Svg => {
-            let text = svg(doc, only).ok_or("no hay nada que copiar")?;
+            let text = svg(doc, only).ok_or("nothing to copy")?;
             let tools: &[(&str, &[&str])] = &[
                 ("pbcopy", &[]),
                 ("wl-copy", &["--type", "image/svg+xml"]),
@@ -194,7 +192,7 @@ pub fn copy(doc: &Doc, only: Option<&[String]>, clip: Clip) -> Result<(), String
                     return Ok(());
                 }
             }
-            Err("no hay portapapeles (pbcopy, wl-copy o xclip)".into())
+            Err("no clipboard tool (pbcopy, wl-copy or xclip)".into())
         }
         Clip::Png => {
             let file = temporary(&std::env::temp_dir().join("pliego-copia.png"));
@@ -212,7 +210,7 @@ pub fn copy(doc: &Doc, only: Option<&[String]>, clip: Clip) -> Result<(), String
                     .or_else(|_| pipe("xclip", &["-selection", "clipboard", "-t", "image/png"], &bytes))
             };
             let _ = std::fs::remove_file(&file);
-            done.map_err(|_| "no se pudo copiar la imagen al portapapeles".into())
+            done.map_err(|_| "could not copy the image to the clipboard".into())
         }
     }
 }
@@ -230,14 +228,14 @@ fn pipe(tool: &str, args: &[&str], input: &[u8]) -> Result<(), String> {
     child
         .stdin
         .take()
-        .ok_or("sin entrada")?
+        .ok_or("no input")?
         .write_all(input)
         .map_err(|e| e.to_string())?;
     let status = child.wait().map_err(|e| e.to_string())?;
     if status.success() {
         Ok(())
     } else {
-        Err(format!("{tool} falló"))
+        Err(format!("{tool} failed"))
     }
 }
 
@@ -352,10 +350,10 @@ pub fn run(cmd: &[String]) -> Result<String, String> {
     let output = Command::new(&cmd[0])
         .args(&cmd[1..])
         .output()
-        .map_err(|e| format!("no se pudo ejecutar {}: {e}", cmd[0]))?;
+        .map_err(|e| format!("could not run {}: {e}", cmd[0]))?;
     if !output.status.success() {
         return Err(format!(
-            "{} falló: {}",
+            "{} failed: {}",
             cmd[0],
             String::from_utf8_lossy(&output.stderr).trim()
         ));
@@ -379,7 +377,7 @@ pub fn open(path: &Path) -> Result<bool, String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let exe = exe.to_string_lossy().into_owned();
     if already_open(&exe, path) {
-        println!("ya está abierto: {}", path.display());
+        println!("already open: {}", path.display());
         return Ok(true);
     }
     let mut viewer = vec![exe, path.to_string_lossy().into_owned()];
@@ -391,7 +389,7 @@ pub fn open(path: &Path) -> Result<bool, String> {
         return Ok(false);
     };
     run(&cmd)?;
-    println!("abierto a la derecha: {}", path.display());
+    println!("opened on the right: {}", path.display());
     Ok(true)
 }
 
@@ -407,7 +405,7 @@ fn rex_config() -> Result<PathBuf, String> {
     let base = std::env::var("XDG_CONFIG_HOME")
         .map(PathBuf::from)
         .or_else(|_| std::env::var("HOME").map(|h| PathBuf::from(h).join(".config")))
-        .map_err(|_| "no se encontró la carpeta de configuración")?;
+        .map_err(|_| "could not find the config folder")?;
     Ok(base.join("rex").join("init.lua"))
 }
 
@@ -445,7 +443,7 @@ fn lua_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
-/// `pliego rex install|uninstall`: la acción «Pliego: abrir tablero» en la paleta de Rex.
+/// `pliego rex install|uninstall`: la acción «Pliego: open board» en la paleta de Rex.
 pub fn rex(install: bool) -> Result<(), String> {
     let config = rex_config()?;
     let plugin = config.with_file_name("plugins").join("pliego").join("init.lua");
@@ -453,14 +451,14 @@ pub fn rex(install: bool) -> Result<(), String> {
     let init = match std::fs::read_to_string(&init_path) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(format!("no se pudo leer {}: {e}", init_path.display())),
+        Err(e) => return Err(format!("could not read {}: {e}", init_path.display())),
     };
     let next = if install {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         std::fs::create_dir_all(plugin.parent().expect("tiene carpeta")).map_err(|e| e.to_string())?;
-        std::fs::write(&plugin, REX_PLUGIN).map_err(|e| format!("no se pudo escribir {}: {e}", plugin.display()))?;
+        std::fs::write(&plugin, REX_PLUGIN).map_err(|e| format!("could not write {}: {e}", plugin.display()))?;
         let block = format!(
-            "{BEGIN}\n-- Lo gestiona `pliego rex install`; `pliego rex uninstall` lo quita.\ndofile({}).setup({{ bin = {} }})\n{END}\n",
+            "{BEGIN}\n-- Managed by `pliego rex install`; `pliego rex uninstall` removes it.\ndofile({}).setup({{ bin = {} }})\n{END}\n",
             lua_string(&plugin.to_string_lossy()),
             lua_string(&exe.to_string_lossy()),
         );
@@ -472,13 +470,13 @@ pub fn rex(install: bool) -> Result<(), String> {
     if next != init {
         let tmp = temporary(&init_path);
         std::fs::write(&tmp, &next).map_err(|e| e.to_string())?;
-        std::fs::rename(&tmp, &init_path).map_err(|e| format!("no se pudo guardar {}: {e}", init_path.display()))?;
+        std::fs::rename(&tmp, &init_path).map_err(|e| format!("could not save {}: {e}", init_path.display()))?;
     }
     let reload = run(&["rex".into(), "config".into(), "reload".into()]);
     match (install, reload) {
-        (true, Ok(_)) => println!("listo: «Pliego: abrir tablero» está en la paleta de Rex"),
-        (false, Ok(_)) => println!("quitado de Rex"),
-        (_, Err(e)) => println!("guardado en {}; Rex no recargó ({e})", init_path.display()),
+        (true, Ok(_)) => println!("done: “Pliego: open board” is in the Rex palette"),
+        (false, Ok(_)) => println!("removed from Rex"),
+        (_, Err(e)) => println!("saved to {}; Rex did not reload ({e})", init_path.display()),
     }
     Ok(())
 }

@@ -30,16 +30,16 @@ enum Message {
     FileChanged,
 }
 
-const USAGE: &str = "uso:
-  pliego <archivo>            abre el tablero en este panel
-  pliego open <archivo>       lo abre en un panel a la derecha (Rex o cmux)
-  pliego add <archivo>        agrega las líneas que llegan por la entrada estándar
-  pliego png <archivo> [png]  guarda una imagen del tablero y escribe su ruta
-  pliego export <archivo> <salida.png|svg|excalidraw>
+const USAGE: &str = "usage:
+  pliego <file>               open the board in this pane
+  pliego open <file>          open it in a pane on the right (Rex or cmux)
+  pliego add <file>           add the lines read from standard input
+  pliego png <file> [png]     save an image of the board and print its path
+  pliego export <file> <out.png|svg|excalidraw>
   pliego import <a.excalidraw> [b.pliego]
-  pliego rex install          agrega «Pliego: abrir tablero» a la paleta de Rex
-  pliego rex uninstall        lo quita
-  pliego --version            escribe la versión";
+  pliego rex install          add “Pliego: open board” to the Rex palette
+  pliego rex uninstall        remove it
+  pliego --version            print the version";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -66,7 +66,7 @@ fn main() {
         Some("import") => cli::import(&file(1), args.get(2).map(PathBuf::from)).map(|(out, skipped)| {
             println!("{}", out.display());
             if skipped > 0 {
-                eprintln!("pliego: {skipped} elementos sin equivalente (imágenes u otros) no se importaron");
+                eprintln!("pliego: {skipped} elements with no equivalent (images or others) were not imported");
             }
         }),
         Some("rex") => match args.get(1).map(String::as_str) {
@@ -106,7 +106,7 @@ fn view(path: PathBuf, agent: Option<String>) -> Result<(), String> {
         path
     };
     if !path.exists() {
-        std::fs::write(&path, "pliego 1\n").map_err(|e| format!("no se pudo crear {}: {e}", path.display()))?;
+        std::fs::write(&path, "pliego 1\n").map_err(|e| format!("could not create {}: {e}", path.display()))?;
     }
     let path = path.canonicalize().unwrap_or(path);
     run(path, agent).map_err(|e| e.to_string())
@@ -176,7 +176,7 @@ fn run(path: PathBuf, agent: Option<String>) -> io::Result<()> {
     app.braille = braille;
     app.agent = agent.map(|a| cli::Host::from_agent(&a));
     if let Some(version) = update::start() {
-        app.notify(format!("pliego se actualizó a {version}"));
+        app.notify(format!("pliego was updated to {version}"));
     }
     app.reload();
     app.resize();

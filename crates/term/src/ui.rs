@@ -112,18 +112,18 @@ impl Command {
 
     fn label(self) -> &'static str {
         match self {
-            Command::Fit => "Encajar todo",
-            Command::ZoomReset => "Zoom 100 %",
-            Command::ExportPng => "Exportar PNG",
-            Command::ExportSvg => "Exportar SVG",
-            Command::ExportExcalidraw => "Exportar .excalidraw",
-            Command::Agent => "Pedir al agente",
-            Command::Quit => "Salir",
-            Command::MoveLabel => "Mover texto",
-            Command::CopyPng => "Copiar como PNG",
-            Command::CopySvg => "Copiar como SVG",
-            Command::Duplicate => "Duplicar",
-            Command::Delete => "Borrar",
+            Command::Fit => "Fit all",
+            Command::ZoomReset => "Zoom 100%",
+            Command::ExportPng => "Export PNG",
+            Command::ExportSvg => "Export SVG",
+            Command::ExportExcalidraw => "Export .excalidraw",
+            Command::Agent => "Ask the agent",
+            Command::Quit => "Quit",
+            Command::MoveLabel => "Move text",
+            Command::CopyPng => "Copy as PNG",
+            Command::CopySvg => "Copy as SVG",
+            Command::Duplicate => "Duplicate",
+            Command::Delete => "Delete",
         }
     }
 
@@ -142,7 +142,7 @@ impl Command {
                 }
             }
             Command::Duplicate => format!("{cmd}D"),
-            Command::Delete => if mac { "⌫" } else { "Supr" }.into(),
+            Command::Delete => if mac { "⌫" } else { "Del" }.into(),
             _ => String::new(),
         }
     }
@@ -224,25 +224,25 @@ const MUTED: u32 = 0x8a8a8a;
 const DANGER: u32 = 0xc92a2a;
 /// Atajos que el menú ☰ enseña en macOS.
 const SHORTCUTS_MAC: [(&str, &str); 8] = [
-    ("1 – 0", "herramientas"),
-    ("H", "mano"),
-    ("⌘Z", "deshacer"),
-    ("⌘⇧Z", "rehacer"),
-    ("Enter", "escribir texto"),
-    ("Rueda", "mover"),
-    ("⌥ Rueda", "zoom"),
-    ("Clic derecho", "más opciones"),
+    ("1 – 0", "tools"),
+    ("H", "hand"),
+    ("⌘Z", "undo"),
+    ("⌘⇧Z", "redo"),
+    ("Enter", "edit text"),
+    ("Scroll", "pan"),
+    ("⌥ Scroll", "zoom"),
+    ("Right-click", "more options"),
 ];
 /// Los mismos atajos en Linux y Windows.
 const SHORTCUTS_PC: [(&str, &str); 8] = [
-    ("1 – 0", "herramientas"),
-    ("H", "mano"),
-    ("Ctrl+Z", "deshacer"),
-    ("Ctrl+Shift+Z", "rehacer"),
-    ("Enter", "escribir texto"),
-    ("Rueda", "mover"),
-    ("Ctrl+Rueda", "zoom"),
-    ("Clic derecho", "más opciones"),
+    ("1 – 0", "tools"),
+    ("H", "hand"),
+    ("Ctrl+Z", "undo"),
+    ("Ctrl+Shift+Z", "redo"),
+    ("Enter", "edit text"),
+    ("Scroll", "pan"),
+    ("Ctrl+Scroll", "zoom"),
+    ("Right-click", "more options"),
 ];
 
 fn shortcuts(mac: bool) -> &'static [(&'static str, &'static str)] {
@@ -1205,10 +1205,10 @@ mod tests {
             ],
         });
         ui.toast = Some(Toast {
-            text: "copiado como PNG".into(),
+            text: "copied as PNG".into(),
             error: false,
         });
-        ui.prompt = Some("conecta esto con una cola".into());
+        ui.prompt = Some("connect this to a queue".into());
         draw(&mut pm, &ui, &mut Glyphs::ui());
         let overlay = Overlay {
             selected: vec![(200.0, 200.0, 420.0, 330.0)],
