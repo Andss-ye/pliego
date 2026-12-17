@@ -24,9 +24,9 @@ Workspace de tres crates; las dependencias van en un solo sentido: `term` → `r
 - `crates/term` (binario `pliego`):
   - `main.rs`: subcomandos y bucle de eventos **bloqueante** (teclas, mouse y `notify` del archivo); sin eventos no hay CPU.
   - `app.rs`: estado (tablero, vista, editor, interfaz) y respuesta a teclas y mouse. `editor.rs`: herramientas; cambia el tablero en memoria durante el gesto y al soltar devuelve un `Change`.
-  - `cli.rs`: `add`, `png`, `open`, `export`, `import`, portapapeles, hosts (Rex/cmux) y `commit()`, el único camino para guardar.
+  - `cli.rs`: `add`, `png`, `open`, `export`, `import`, portapapeles, hosts (Rex/cmux/herdr) y `commit()`, el único camino para guardar.
   - `tiles.rs` + `kitty.rs`: capa Kitty en mosaicos de 256 px fijos al tablero; solo se suben los que cambian. La interfaz (`ui.rs`) va en imágenes chicas aparte, dibujadas por región con `ui::draw_part`.
-  - `braille.rs`: respaldo sin gráficos Kitty (tmux, herdr, Terminal.app) o con `PLIEGO_BRAILLE=1`.
+  - `braille.rs`: respaldo sin gráficos Kitty (tmux, Terminal.app) o con `PLIEGO_BRAILLE=1`.
   - `update.rs`: una vez al día lanza el `pliego-update` que deja el instalador, desacoplado. Se apaga con `PLIEGO_NO_UPDATE=1`.
 
 **El canal con el agente es el archivo**, no hay servidor:
@@ -36,7 +36,8 @@ Workspace de tres crates; las dependencias van en un solo sentido: `term` → `r
 
 **Hosts:**
 - `Host::detect` usa `REX_BLOCK` (Rex) o `CMUX_SURFACE_ID` (cmux). Si llegan las dos (una app abierta desde la otra), manda `TERM_PROGRAM`: `rex` es Rex; otro valor es cmux.
-- `@` escribe en el panel del agente con `rex send` o `cmux send --force`. Sin `--force`, cmux toma el texto de ejemplo de Claude por un borrador y no envía.
+- herdr: `HERDR_PANE_ID` con `TERM_PROGRAM=herdr`. Divide y después corre el tablero (dos comandos). Estira cada imagen a las celdas que toca: ahí los mosaicos llevan una celda de margen y se recortan a celdas enteras (`whole_cells`).
+- `@` escribe en el panel del agente con `rex send`, `cmux send --force` o `herdr pane run`. Sin `--force`, cmux toma el texto de ejemplo de Claude por un borrador y no envía.
 - Rex: `pliego rex install` agrega a la paleta el script `hosts/rex/pliego.lua`.
 
 ## Reglas

@@ -9,7 +9,7 @@ pliego shows a `.pliego` file in a pane next to you and redraws it every time th
 
 ## Steps
 
-1. `pliego open <file>.pliego` opens it on the right (Rex or cmux). If it is already open, it does nothing. Run it once per board.
+1. `pliego open <file>.pliego` opens it on the right (Rex, cmux or herdr). If it is already open, it does nothing. Run it once per board.
 2. Add with `pliego add` and relative positions; do not work out coordinates:
    ```sh
    pliego add auth.pliego <<'EOF'

@@ -3,7 +3,7 @@
 A hand-drawn whiteboard that runs natively in your terminal. Sketch, ink and clean styles, mouse and keyboard, and a plain-text file format that coding agents can write.
 
 - **Native and light:** Rust, no browser. 0 % CPU at rest, under 30 MB of RAM with 200 shapes, a binary under 2 MB.
-- **Graphics in the terminal:** Kitty graphics protocol (Ghostty, kitty, Rex, cmux), with a Braille fallback for terminals without images.
+- **Graphics in the terminal:** Kitty graphics protocol (Ghostty, kitty, Rex, cmux, herdr), with a Braille fallback for terminals without images. If herdr itself runs inside one of those, set `PLIEGO_BRAILLE=1`.
 - **Agent friendly:** the agent writes lines of text to a `.pliego` file and you see the drawing appear next to it.
 - **Interop:** import and export `.excalidraw`, export SVG and PNG.
 
@@ -23,7 +23,7 @@ From source: `cargo install --path crates/term` (no automatic updates).
 
 ```sh
 pliego board.pliego          # open the board in this pane
-pliego open board.pliego     # open it in a pane on the right (Rex or cmux)
+pliego open board.pliego     # open it in a pane on the right (Rex, cmux or herdr)
 pliego add board.pliego <<'END'
 box web "Web app" color=blue fill=semi
 box api "API" right-of=web
