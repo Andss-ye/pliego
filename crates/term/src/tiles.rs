@@ -55,6 +55,8 @@ pub struct Frame<'a> {
     /// Tamaño de la pantalla en píxeles y de una celda.
     pub screen: (u32, u32),
     pub cell: (f32, f32),
+    /// La terminal solo coloca bien las imágenes que ocupan celdas enteras.
+    pub whole_cells: bool,
 }
 
 pub struct Tiles {
@@ -89,8 +91,18 @@ impl Tiles {
     pub fn frame(&mut self, f: &Frame, renderer: &mut Renderer, out: &mut Vec<u8>) -> Vec<(i64, i64)> {
         self.clock += 1;
         let z = f.view.zoom;
-        if z != self.zoom {
-            // Lo guardado era de otro zoom: no sirve.
+        // En celdas enteras, cada mosaico lleva una celda de más: la que comparte con el siguiente.
+        let extra = if f.whole_cells {
+            (f.cell.0 as u32, f.cell.1 as u32)
+        } else {
+            (0, 0)
+        };
+        let size = (TILE + extra.0, TILE + extra.1);
+        if z != self.zoom || size != (self.buf.width(), self.buf.height()) {
+            // Lo guardado era de otro zoom o de otro tamaño de celda: no sirve.
+            if let Some(buf) = Pixmap::new(size.0, size.1) {
+                self.buf = buf;
+            }
             for t in self.tiles.values() {
                 kitty::free(out, t.id);
                 self.spare.push(t.id);
@@ -110,7 +122,7 @@ impl Tiles {
             self.overlay = marks;
         }
         for (&key, tile) in &mut self.tiles {
-            if tile.fresh && dirty.iter().any(|r| touches(key, *r)) {
+            if tile.fresh && dirty.iter().any(|r| touches(key, size, *r)) {
                 tile.fresh = false;
             }
         }
@@ -124,6 +136,12 @@ impl Tiles {
         for j in j0..=j1 {
             for i in i0..=i1 {
                 let key = (i, j);
+                let at = if f.whole_cells {
+                    place_cells(key, origin, f.screen, f.cell)
+                } else {
+                    Some(place(key, origin, f.screen, f.cell))
+                };
+                let Some(at) = at else { continue };
                 if !self.tiles.get(&key).is_some_and(|t| t.fresh) {
                     self.draw(f, renderer, key, shift);
                     let id = match self.tiles.get(&key) {
@@ -133,7 +151,7 @@ impl Tiles {
                             self.next_id - 1
                         }),
                     };
-                    kitty::upload(out, id, self.buf.data(), TILE, TILE);
+                    kitty::upload(out, id, self.buf.data(), size.0, size.1);
                     self.tiles.insert(
                         key,
                         Tile {
@@ -147,7 +165,6 @@ impl Tiles {
                 }
                 let tile = self.tiles.get_mut(&key).expect("recién guardado");
                 tile.used = self.clock;
-                let at = place(key, origin, f.screen, f.cell);
                 if tile.place != Some(at) {
                     kitty::place(out, tile.id, at);
                     tile.place = Some(at);
@@ -299,10 +316,10 @@ fn scaled(r: Rect, z: f32) -> Rect {
 }
 
 /// Si el rectángulo del plano `r` toca el mosaico `key`.
-fn touches(key: (i64, i64), r: Rect) -> bool {
+fn touches(key: (i64, i64), size: (u32, u32), r: Rect) -> bool {
     let t = TILE as f32;
     let (x0, y0) = (key.0 as f32 * t, key.1 as f32 * t);
-    r.0 < x0 + t && r.2 > x0 && r.1 < y0 + t && r.3 > y0
+    r.0 < x0 + size.0 as f32 && r.2 > x0 && r.1 < y0 + size.1 as f32 && r.3 > y0
 }
 
 /// Rectángulos de pantalla que ocupan las marcas, con `pad` de borde.
@@ -347,6 +364,25 @@ fn place(key: (i64, i64), origin: (i64, i64), screen: (u32, u32), cell: (f32, f3
     )
 }
 
+/// Como `place`, pero solo con las celdas que empiezan dentro del mosaico, completas: la última
+/// se sale al margen. `None` si no empieza ninguna en la pantalla.
+fn place_cells(key: (i64, i64), origin: (i64, i64), screen: (u32, u32), cell: (f32, f32)) -> Option<Place> {
+    let t = TILE as i64;
+    let axis = |at: i64, cell: i64, screen: i64| {
+        let up = |v: i64| (v + cell - 1).div_euclid(cell);
+        let (from, to) = (up(at).max(0), up(at + t).min(screen / cell));
+        (to > from).then_some((from as u32, (from * cell - at) as u32, ((to - from) * cell) as u32))
+    };
+    let (col, x, w) = axis(key.0 * t - origin.0, cell.0 as i64, screen.0 as i64)?;
+    let (row, y, h) = axis(key.1 * t - origin.1, cell.1 as i64, screen.1 as i64)?;
+    Some(Place {
+        cell: (col, row),
+        offset: (0, 0),
+        crop: (x, y, w, h),
+        z: 0,
+    })
+}
+
 /// Colocación de una imagen de `size` con su esquina en el píxel `at` de pantalla (puede estar
 /// fuera): celda, desplazamiento dentro de ella y recorte de lo que se ve.
 fn put(at: (i64, i64), size: (u32, u32), screen: (u32, u32), cell: (f32, f32), z: i32) -> Place {
@@ -386,13 +422,20 @@ impl UiLayer {
         glyphs: &mut Glyphs,
         screen: (u32, u32),
         cell: (f32, f32),
+        whole_cells: bool,
         out: &mut Vec<u8>,
     ) {
         if self.last.as_ref().is_some_and(|(u, s)| u == ui && *s == screen) {
             return;
         }
         self.last = Some((ui.clone(), screen));
-        let rects = merged(ui::regions(ui, glyphs), screen);
+        let mut regions = ui::regions(ui, glyphs);
+        if whole_cells {
+            for r in &mut regions {
+                *r = grown_to_cells(*r, cell);
+            }
+        }
+        let rects = merged(regions, screen);
         let mut rgba = Vec::new();
         for (k, r) in rects.iter().enumerate() {
             let (x0, y0, x1, y1) = *r;
@@ -429,6 +472,14 @@ impl UiLayer {
         }
         self.slots.truncate(rects.len());
     }
+}
+
+/// `r` (x, y, ancho, alto) agrandado hasta los bordes de las celdas que toca.
+fn grown_to_cells(r: [f32; 4], cell: (f32, f32)) -> [f32; 4] {
+    let (x, y) = ((r[0] / cell.0).floor() * cell.0, (r[1] / cell.1).floor() * cell.1);
+    let x1 = ((r[0] + r[2]) / cell.0).ceil() * cell.0;
+    let y1 = ((r[1] + r[3]) / cell.1).ceil() * cell.1;
+    [x, y, x1 - x, y1 - y]
 }
 
 /// Une los rectángulos que se tocan (una imagen encima de otra duplicaría la sombra) y los pasa
@@ -480,6 +531,7 @@ mod tests {
             scale: 1.0,
             screen: (1000, 600),
             cell: (10.0, 20.0),
+            whole_cells: false,
         }
     }
 
@@ -671,6 +723,123 @@ mod tests {
         assert_eq!((p.cell, p.offset, p.crop.0), ((21, 0), (2, 0), 0));
     }
 
+    /// Cada `a=p` de `out`: id, celda, desplazamiento y recorte.
+    fn placements(out: &[u8]) -> Vec<(u32, Place)> {
+        let text = String::from_utf8_lossy(out);
+        let mut found = Vec::new();
+        let mut at = (0, 0);
+        for part in text.split('\x1b') {
+            if let Some(pos) = part.strip_prefix('[').and_then(|p| p.strip_suffix('H')) {
+                let (row, col) = pos.split_once(';').unwrap();
+                at = (col.parse::<u32>().unwrap() - 1, row.parse::<u32>().unwrap() - 1);
+            }
+            let Some(keys) = part.strip_prefix("_Ga=p,") else {
+                continue;
+            };
+            let key = |k: &str| -> i64 {
+                let pair = keys.split(',').find_map(|p| p.strip_prefix(&format!("{k}=")));
+                pair.unwrap().parse().unwrap()
+            };
+            let n = |k: &str| key(k) as u32;
+            let place = Place {
+                cell: at,
+                offset: (n("X"), n("Y")),
+                crop: (n("x"), n("y"), n("w"), n("h")),
+                z: key("z") as i32,
+            };
+            found.push((n("i"), place));
+        }
+        found
+    }
+
+    #[test]
+    fn in_whole_cells_every_cell_shows_its_own_pixels_once() {
+        let o = Overlay::default();
+        let doc = parse("pliego 1\nbox a 20 20 100 60\n").unwrap();
+        for (x, y) in [(0.0, 0.0), (7.0, 13.0), (-3.0, -19.0), (250.0, 255.0), (1003.0, 517.0)] {
+            let mut tiles = Tiles::default();
+            let mut out = Vec::new();
+            let f = Frame {
+                whole_cells: true,
+                ..frame(&doc, at(x, y), &o)
+            };
+            tiles.frame(&f, &mut Renderer::default(), &mut out);
+            let keys: HashMap<u32, (i64, i64)> = tiles.tiles.iter().map(|(k, t)| (t.id, *k)).collect();
+            let mut covered = HashMap::new();
+            for (id, p) in placements(&out) {
+                assert_eq!(p.offset, (0, 0), "nunca empieza a mitad de celda");
+                assert_eq!((p.crop.2 % 10, p.crop.3 % 20), (0, 0), "ni acaba a mitad de celda");
+                assert!(p.crop.0 + p.crop.2 <= tiles.buf.width() && p.crop.1 + p.crop.3 <= tiles.buf.height());
+                let key = keys[&id];
+                for row in 0..p.crop.3 / 20 {
+                    for col in 0..p.crop.2 / 10 {
+                        // El píxel del tablero que cae en la esquina de esta celda.
+                        let px = key.0 * TILE as i64 + (p.crop.0 + col * 10) as i64;
+                        let py = key.1 * TILE as i64 + (p.crop.1 + row * 20) as i64;
+                        let cell = (p.cell.0 + col, p.cell.1 + row);
+                        assert_eq!(px, x as i64 + cell.0 as i64 * 10, "vista {x},{y}");
+                        assert_eq!(py, y as i64 + cell.1 as i64 * 20, "vista {x},{y}");
+                        assert!(covered.insert(cell, id).is_none(), "{cell:?} va dos veces");
+                    }
+                }
+            }
+            assert_eq!(covered.len(), 100 * 30, "vista {x},{y}: quedan celdas sin dibujar");
+        }
+    }
+
+    #[test]
+    fn in_whole_cells_a_change_in_the_margin_redraws_both_tiles() {
+        let o = Overlay::default();
+        let before = parse("pliego 1\nbox far 900 500 50 50\n").unwrap();
+        let after = parse("pliego 1\nbox far 900 500 50 50\nbox b 276 40 60 60\n").unwrap();
+        // La caja nueva cae toda en la columna 1, pero toca los 10 px de margen de la 0.
+        for (whole_cells, expected) in [(false, vec![(1, 0)]), (true, vec![(0, 0), (1, 0)])] {
+            let mut tiles = Tiles::default();
+            let mut r = Renderer::default();
+            let mut out = Vec::new();
+            let cells = |doc| Frame {
+                whole_cells,
+                ..frame(doc, at(0.0, 0.0), &o)
+            };
+            tiles.frame(&cells(&before), &mut r, &mut out);
+            let mut drawn = tiles.frame(&cells(&after), &mut r, &mut out);
+            drawn.sort();
+            assert_eq!(drawn, expected);
+        }
+    }
+
+    #[test]
+    fn in_whole_cells_a_new_cell_size_draws_everything_again() {
+        let o = Overlay::default();
+        let doc = parse("pliego 1\nbox a 20 20 100 60\n").unwrap();
+        let mut tiles = Tiles::default();
+        let mut r = Renderer::default();
+        let mut out = Vec::new();
+        let f = |cell| Frame {
+            cell,
+            whole_cells: true,
+            ..frame(&doc, at(0.0, 0.0), &o)
+        };
+        tiles.frame(&f((10.0, 20.0)), &mut r, &mut out);
+        assert!(!tiles.frame(&f((20.0, 40.0)), &mut r, &mut out).is_empty());
+        assert_eq!((tiles.buf.width(), tiles.buf.height()), (TILE + 20, TILE + 40));
+    }
+
+    #[test]
+    fn in_whole_cells_the_interface_fills_its_cells() {
+        let mut layer = UiLayer::default();
+        let mut out = Vec::new();
+        let mut state = ui();
+        state.menu = true;
+        layer.frame(&state, &mut Glyphs::ui(), (1000, 600), (10.0, 20.0), true, &mut out);
+        let all = placements(&out);
+        assert!(!all.is_empty());
+        for (_, p) in all {
+            assert_eq!(p.offset, (0, 0));
+            assert_eq!((p.crop.2 % 10, p.crop.3 % 20), (0, 0));
+        }
+    }
+
     fn ui() -> UiState {
         UiState {
             width: 1000.0,
@@ -693,15 +862,15 @@ mod tests {
         let mut layer = UiLayer::default();
         let mut glyphs = Glyphs::ui();
         let mut out = Vec::new();
-        layer.frame(&ui(), &mut glyphs, (1000, 600), (10.0, 20.0), &mut out);
+        layer.frame(&ui(), &mut glyphs, (1000, 600), (10.0, 20.0), false, &mut out);
         let first = String::from_utf8_lossy(&out).matches("a=t").count();
         assert!(first >= 2, "barra, botón ☰ y zoom: {first}");
         let mut out = Vec::new();
-        layer.frame(&ui(), &mut glyphs, (1000, 600), (10.0, 20.0), &mut out);
+        layer.frame(&ui(), &mut glyphs, (1000, 600), (10.0, 20.0), false, &mut out);
         assert!(out.is_empty(), "nada cambió");
         let mut zoomed = ui();
         zoomed.zoom = 1.5;
-        layer.frame(&zoomed, &mut glyphs, (1000, 600), (10.0, 20.0), &mut out);
+        layer.frame(&zoomed, &mut glyphs, (1000, 600), (10.0, 20.0), false, &mut out);
         assert_eq!(
             String::from_utf8_lossy(&out).matches("a=t").count(),
             1,
