@@ -1,6 +1,6 @@
 # The pliego name and logo
 
-The code is under the AGPL. The name "pliego" and its logo are not: they identify the official project and its services.
+The code is under the MIT license. The name "pliego" and its logo are not: they identify the official project and its services.
 
 ## You can
 
