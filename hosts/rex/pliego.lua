@@ -21,6 +21,20 @@ local function cwd(ctx)
   return (path:gsub("%%(%x%x)", function(hex) return string.char(tonumber(hex, 16)) end))
 end
 
+local function exists(path)
+  local file = io.open(path)
+  if file then file:close() end
+  return file ~= nil
+end
+
+-- `board.pliego`, o el `tablero.pliego` que creaban las versiones hasta la 0.1.2.
+local function default_board(dir)
+  if not exists(dir .. "/board.pliego") and exists(dir .. "/tablero.pliego") then
+    return "tablero.pliego"
+  end
+  return "board.pliego"
+end
+
 function M.setup(opts)
   local bin = (opts and opts.bin) or "pliego"
 
@@ -34,7 +48,7 @@ function M.setup(opts)
     args = { path = "string?" },
     run = function(ctx, args)
       local dir = cwd(ctx) or os.getenv("HOME") or "/"
-      local path = (args and args.path) or "board.pliego"
+      local path = (args and args.path) or default_board(dir)
       if path:sub(1, 1) ~= "/" then path = dir .. "/" .. path end
       local command = { bin, path }
       if ctx.block_id ~= nil then
