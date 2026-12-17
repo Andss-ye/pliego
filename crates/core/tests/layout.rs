@@ -83,7 +83,7 @@ fn errors_name_the_input_line() {
 
     let err = add(BASE, "box api \"otra\"").unwrap_err();
     assert_eq!(err.line, 1);
-    assert!(err.message.contains("repetido"), "{}", err.message);
+    assert!(err.message.contains("duplicate"), "{}", err.message);
 
     let err = add(BASE, "\narrow api -> fantasma").unwrap_err();
     assert_eq!(err.line, 2);

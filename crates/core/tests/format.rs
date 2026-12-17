@@ -79,24 +79,24 @@ fn empty_board_is_just_the_header() {
 fn errors_name_the_line() {
     let cases = [
         ("", 1, "pliego 1"),
-        ("pliego 2\n", 1, "versión"),
+        ("pliego 2\n", 1, "version"),
         ("pliego 1\nbox a 0 0 10\n", 2, "box"),
         ("pliego 1\nstar a 0 0\n", 2, "star"),
         ("pliego 1\nbox a 0 0 10 10 color=pink\n", 2, "pink"),
         ("pliego 1\nbox a 0 0 10 10 glow=1\n", 2, "glow"),
-        ("pliego 1\nbox a 0 0 10 10\nbox a 5 5 10 10\n", 3, "repetido"),
-        ("pliego 1\narrow x a -> b\n", 2, "«a»"),
-        ("pliego 1\ntext t 0 0\n", 2, "texto"),
-        ("pliego 1\nbox a \"sin cerrar 0 0 10 10\n", 2, "comilla"),
-        ("pliego 1\nbox a 0 0 -10 10\n", 2, "tamaño"),
-        ("pliego 1\nink i 0,0\n", 2, "dos puntos"),
+        ("pliego 1\nbox a 0 0 10 10\nbox a 5 5 10 10\n", 3, "duplicate"),
+        ("pliego 1\narrow x a -> b\n", 2, "`a`"),
+        ("pliego 1\ntext t 0 0\n", 2, "text"),
+        ("pliego 1\nbox a \"sin cerrar 0 0 10 10\n", 2, "quote"),
+        ("pliego 1\nbox a 0 0 -10 10\n", 2, "size"),
+        ("pliego 1\nink i 0,0\n", 2, "two points"),
         ("pliego 1\nbox a,b 0 0 10 10\n", 2, "id"),
         ("pliego 1\nbox -> 0 0 10 10\n", 2, "id"),
-        ("pliego 1\narrow a a -> 0,0\n", 2, "flecha"),
+        ("pliego 1\narrow a a -> 0,0\n", 2, "arrow"),
         (
             "pliego 1\nbox b 0 0 1 1\narrow a b -> c\narrow c 0,0 -> b\n",
             3,
-            "flecha",
+            "arrow",
         ),
     ];
     for (text, line, word) in cases {

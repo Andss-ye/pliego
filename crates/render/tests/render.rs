@@ -2,7 +2,7 @@ use pliego_core::parse;
 use pliego_render::{PAPER, Renderer, View};
 use tiny_skia::Pixmap;
 
-const EXAMPLE: &str = include_str!("../../../examples/arquitectura.pliego");
+const EXAMPLE: &str = include_str!("../../../examples/architecture.pliego");
 
 fn ink_pixels(pixmap: &Pixmap) -> usize {
     let paper = [(PAPER >> 16) as u8, (PAPER >> 8) as u8, PAPER as u8];

@@ -40,7 +40,7 @@ type Bounds = (f32, f32, f32, f32);
 pub fn add(text: &str, input: &str) -> Result<Added, ParseError> {
     let mut doc = parse(text).map_err(|e| ParseError {
         line: 0,
-        message: format!("el tablero actual tiene un error en la {e}"),
+        message: format!("the current board has an error on {e}"),
     })?;
     let mut out = text.to_string();
     if !out.is_empty() && !out.ends_with('\n') {
@@ -67,7 +67,7 @@ pub fn add(text: &str, input: &str) -> Result<Added, ParseError> {
                 .or_else(|| previous.clone().map(|id| (id, Dir::Right)));
             place(&mut new, &doc, anchor).map_err(fail)?;
         } else if hint.is_some() {
-            return Err(fail("con coordenadas no hace falta right-of, below…".into()));
+            return Err(fail("with coordinates, leave out right-of, below…".into()));
         }
         let frame = matches!(
             new.shape,
@@ -110,7 +110,7 @@ fn take_hint(tokens: &mut Vec<Token>) -> Result<Option<(Dir, String)>, String> {
             return true;
         };
         if found.is_some() {
-            error = Some("solo una indicación de posición por línea".to_string());
+            error = Some("only one position hint per line".to_string());
         }
         found = Some((
             [Dir::Right, Dir::Left, Dir::Below, Dir::Above, Dir::Around][dir],
@@ -178,8 +178,8 @@ fn place(new: &mut Item, doc: &Doc, anchor: Option<(String, Dir)>) -> Result<(),
                 .items
                 .iter()
                 .find(|i| &i.id == id)
-                .ok_or(format!("«{id}» no existe"))?;
-            let (ax, ay, aw, ah) = bounds(target).ok_or(format!("no se puede colocar junto a la flecha «{id}»"))?;
+                .ok_or(format!("`{id}` does not exist"))?;
+            let (ax, ay, aw, ah) = bounds(target).ok_or(format!("cannot be placed next to the arrow `{id}`"))?;
             match dir {
                 Dir::Right | Dir::Around => (ax + aw + GAP_X, ay + (ah - h) / 2.0, Dir::Right),
                 Dir::Left => (ax - GAP_X - w, ay + (ah - h) / 2.0, *dir),
@@ -242,11 +242,11 @@ fn around(doc: &Doc, ids: &str) -> Result<Bounds, String> {
                 .items
                 .iter()
                 .find(|i| i.id == id)
-                .ok_or(format!("«{id}» no existe"))?;
-            bounds(item).ok_or(format!("una flecha no ocupa lugar («{id}»)"))
+                .ok_or(format!("`{id}` does not exist"))?;
+            bounds(item).ok_or(format!("an arrow takes no space (`{id}`)"))
         })
         .reduce(|a, b| Ok(union(a?, b?)))
-        .unwrap_or(Err("around necesita ids".into()))
+        .unwrap_or(Err("around needs ids".into()))
 }
 
 fn union(a: Bounds, b: Bounds) -> Bounds {
