@@ -46,6 +46,8 @@ pub struct App {
     pub braille: bool,
     /// Colocar las imágenes solo en celdas enteras (herdr).
     pub whole_cells: bool,
+    /// Encajar el tablero con cada cambio del archivo, hasta que el usuario mueva la vista o dibuje.
+    follow: bool,
     /// Letra de la interfaz.
     glyphs: Glyphs,
     pub editor: Editor,
@@ -93,6 +95,7 @@ impl App {
             wants_quit: false,
             braille: false,
             whole_cells: false,
+            follow: true,
             glyphs: Glyphs::ui(),
             editor: Editor::default(),
             ui_hover: None,
@@ -139,6 +142,9 @@ impl App {
                     .retain(|id| self.doc.items.iter().any(|i| &i.id == id));
                 if !self.pending.is_empty() {
                     self.save(None);
+                }
+                if self.follow {
+                    self.fit();
                 }
             }
             // Si el archivo está a medio escribir o tiene un error, se sigue mostrando el último tablero válido.
@@ -311,6 +317,7 @@ impl App {
 
     /// Acerca o aleja manteniendo quieto el punto (px, py) de la pantalla.
     fn zoom_at(&mut self, factor: f32, px: f32, py: f32) {
+        self.follow = false;
         let zoom = (self.view.zoom * factor).clamp(0.1, 8.0);
         let wx = self.view.x + px / self.view.zoom;
         let wy = self.view.y + py / self.view.zoom;
@@ -322,6 +329,7 @@ impl App {
     }
 
     fn pan(&mut self, dx: f32, dy: f32) {
+        self.follow = false;
         self.view.x += dx / self.view.zoom;
         self.view.y += dy / self.view.zoom;
     }
@@ -447,6 +455,9 @@ impl App {
         let zoom =
             modifiers.contains(KeyModifiers::CONTROL) || (self.editor.mac && modifiers.contains(KeyModifiers::ALT));
         let shift = modifiers.contains(KeyModifiers::SHIFT);
+        if matches!(kind, MouseEventKind::Down(_)) {
+            self.follow = false;
+        }
         match kind {
             MouseEventKind::ScrollUp if zoom => self.zoom(1.05, px, py),
             MouseEventKind::ScrollDown if zoom => self.zoom(1.0 / 1.05, px, py),
@@ -824,6 +835,7 @@ mod tests {
         std::fs::write(&path, "pliego 1\nbox a 0 0 100 50\n").unwrap();
         let mut app = App::new(path.clone(), true);
         app.size = (100, 40);
+        app.follow = false;
         app.reload();
         assert!(!app.reload(), "el mismo texto no vuelve a dibujar");
         // El agente agrega una caja y el aviso del archivo aún no llegó.
@@ -864,6 +876,59 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("pliego-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("t.pliego")
+    }
+
+    #[test]
+    fn the_board_frames_itself_while_the_agent_draws_until_the_user_takes_over() {
+        use MouseEventKind::{Down, ScrollDown};
+        let path = scratch("follow");
+        let agent = |n: usize| {
+            let boxes: String = (0..n).map(|k| format!("box b{k} {} 0 100 50\n", k * 1000)).collect();
+            std::fs::write(&path, format!("pliego 1\n{boxes}")).unwrap();
+        };
+        type Take = (&'static str, fn(&mut App));
+        let takes: [Take; 4] = [
+            ("rueda", |a| {
+                a.mouse(ScrollDown, 10, 10, KeyModifiers::NONE);
+            }),
+            ("zoom", |a| {
+                a.key(KeyEvent::new(KeyCode::Char('+'), KeyModifiers::NONE));
+            }),
+            ("flechas", |a| {
+                a.key(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
+            }),
+            ("clic", |a| {
+                a.mouse(Down(MouseButton::Left), 300, 300, KeyModifiers::NONE);
+            }),
+        ];
+        for (name, take_over) in takes {
+            agent(0);
+            let mut app = App::new(path.clone(), true);
+            app.size = (100, 40);
+            app.reload();
+            app.fit();
+            for n in [1, 3] {
+                agent(n);
+                app.reload();
+                let shown = (app.view.x, app.view.y, app.view.zoom);
+                app.fit();
+                assert_eq!(
+                    shown,
+                    (app.view.x, app.view.y, app.view.zoom),
+                    "{n} cajas se ven enteras"
+                );
+            }
+            take_over(&mut app);
+            let mine = (app.view.x, app.view.y, app.view.zoom);
+            agent(5);
+            app.reload();
+            assert_eq!(app.doc.items.len(), 5);
+            assert_eq!(
+                mine,
+                (app.view.x, app.view.y, app.view.zoom),
+                "{name}: la vista es del usuario"
+            );
+        }
     }
 
     #[test]
