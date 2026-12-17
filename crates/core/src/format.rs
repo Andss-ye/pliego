@@ -23,7 +23,7 @@ pub struct ParseError {
 
 impl fmt::Display for ParseError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "línea {}: {}", self.line, self.message)
+        write!(f, "line {}: {}", self.line, self.message)
     }
 }
 
@@ -54,7 +54,7 @@ pub fn parse(text: &str) -> std::result::Result<Doc, ParseError> {
             Some(doc) => {
                 let item = item(&tokens).map_err(fail)?;
                 if !seen.insert(item.id.clone()) {
-                    return Err(fail(format!("id repetido «{}»", item.id)));
+                    return Err(fail(format!("duplicate id `{}`", item.id)));
                 }
                 if matches!(item.shape, Shape::Arrow { .. }) {
                     arrows.push((line, doc.items.len()));
@@ -65,7 +65,7 @@ pub fn parse(text: &str) -> std::result::Result<Doc, ParseError> {
     }
     let doc = doc.ok_or(ParseError {
         line: 1,
-        message: "falta la cabecera «pliego 1»".into(),
+        message: "missing the `pliego 1` header".into(),
     })?;
     let arrow_ids: HashSet<&str> = arrows.iter().map(|&(_, at)| doc.items[at].id.as_str()).collect();
     for &(line, at) in &arrows {
@@ -73,9 +73,9 @@ pub fn parse(text: &str) -> std::result::Result<Doc, ParseError> {
             for end in [from, to] {
                 if let End::Item(id) = end {
                     let message = if !seen.contains(id) {
-                        format!("la flecha apunta a «{id}», que no existe")
+                        format!("the arrow points to `{id}`, which does not exist")
                     } else if arrow_ids.contains(id.as_str()) {
-                        format!("una flecha no puede apuntar a otra flecha («{id}»)")
+                        format!("an arrow cannot point to another arrow (`{id}`)")
                     } else {
                         continue;
                     };
@@ -91,40 +91,40 @@ fn header(tokens: &[Token]) -> Result<Doc> {
     match tokens {
         [Token::Word(magic), Token::Word(version), rest @ ..] if magic == "pliego" => {
             if version != "1" {
-                return Err(format!("versión {version} no soportada; se lee la 1"));
+                return Err(format!("version {version} is not supported; only 1 is"));
             }
             let mut doc = Doc::default();
             for token in rest {
                 match attr(token)? {
                     ("style", value) => doc.style = style(value)?,
-                    (key, _) => return Err(format!("atributo desconocido «{key}» en la cabecera")),
+                    (key, _) => return Err(format!("unknown attribute `{key}` in the header")),
                 }
             }
             Ok(doc)
         }
-        _ => Err("falta la cabecera «pliego 1»".into()),
+        _ => Err("missing the `pliego 1` header".into()),
     }
 }
 
 pub(crate) fn item(tokens: &[Token]) -> Result<Item> {
     let (kind, rest) = match tokens {
         [Token::Word(kind), rest @ ..] => (kind.as_str(), rest),
-        _ => return Err("la línea debe empezar con un tipo".into()),
+        _ => return Err("the line must start with a type".into()),
     };
     let (id, mut rest) = match rest {
         [Token::Word(id), rest @ ..] if !id.contains('=') => (id.clone(), rest),
-        _ => return Err(format!("{kind} necesita un id")),
+        _ => return Err(format!("{kind} needs an id")),
     };
     if !valid_id(&id) {
-        return Err(format!("id inválido «{id}»; usa letras, números, _ - ."));
+        return Err(format!("invalid id `{id}`; use letters, numbers, _ - ."));
     }
     let mut label = None;
     let shape = match kind {
         "box" | "ellipse" | "diamond" | "frame" | "note" => {
             label = take_quoted(&mut rest);
-            let n = numbers(&mut rest, 4).map_err(|_| format!("{kind} necesita x y ancho alto"))?;
+            let n = numbers(&mut rest, 4).map_err(|_| format!("{kind} needs x y width height"))?;
             if n[2] < 0.0 || n[3] < 0.0 {
-                return Err("tamaño negativo".into());
+                return Err("negative size".into());
             }
             let kind = match kind {
                 "box" => RectKind::Box,
@@ -142,8 +142,8 @@ pub(crate) fn item(tokens: &[Token]) -> Result<Item> {
             }
         }
         "text" => {
-            label = Some(take_quoted(&mut rest).ok_or("text necesita el texto entre comillas")?);
-            let n = numbers(&mut rest, 2).map_err(|_| "text necesita x y".to_string())?;
+            label = Some(take_quoted(&mut rest).ok_or("text needs its text in quotes")?);
+            let n = numbers(&mut rest, 2).map_err(|_| "text needs x y".to_string())?;
             Shape::Text { x: n[0], y: n[1] }
         }
         "line" | "ink" => {
@@ -155,7 +155,7 @@ pub(crate) fn item(tokens: &[Token]) -> Result<Item> {
                 rest = tail;
             }
             if points.len() < 2 {
-                return Err(format!("{kind} necesita al menos dos puntos"));
+                return Err(format!("{kind} needs at least two points"));
             }
             let kind = if kind == "line" { PathKind::Line } else { PathKind::Ink };
             Shape::Path { kind, points }
@@ -169,9 +169,9 @@ pub(crate) fn item(tokens: &[Token]) -> Result<Item> {
                     to: end(to)?,
                 }
             }
-            _ => return Err("arrow necesita «desde -> hasta»".into()),
+            _ => return Err("arrow needs `from -> to`".into()),
         },
-        other => return Err(format!("tipo desconocido «{other}»")),
+        other => return Err(format!("unknown type `{other}`")),
     };
     let mut look = Look::default();
     for token in rest {
@@ -234,7 +234,7 @@ pub(crate) fn item(tokens: &[Token]) -> Result<Item> {
                     ],
                 )?
             }
-            other => return Err(format!("atributo desconocido «{other}»")),
+            other => return Err(format!("unknown attribute `{other}`")),
         }
     }
     Ok(Item { id, shape, label, look })
@@ -251,12 +251,12 @@ pub(crate) fn tokenize(line: &str) -> Result<Vec<Token>> {
             let mut text = String::new();
             loop {
                 match chars.next() {
-                    None => return Err("falta cerrar una comilla".into()),
+                    None => return Err("a quote is not closed".into()),
                     Some('"') => break,
                     Some('\\') => match chars.next() {
                         Some('n') => text.push('\n'),
                         Some(other) => text.push(other),
-                        None => return Err("falta cerrar una comilla".into()),
+                        None => return Err("a quote is not closed".into()),
                     },
                     Some(other) => text.push(other),
                 }
@@ -294,7 +294,7 @@ fn numbers(rest: &mut &[Token], count: usize) -> Result<Vec<f32>> {
                 out.push(number(word)?);
                 *rest = tail;
             }
-            _ => return Err("faltan números".into()),
+            _ => return Err("numbers are missing".into()),
         }
     }
     Ok(out)
@@ -304,13 +304,13 @@ fn number(word: &str) -> Result<f32> {
     word.parse::<f32>()
         .ok()
         .filter(|n| n.is_finite())
-        .ok_or_else(|| format!("número inválido «{word}»"))
+        .ok_or_else(|| format!("invalid number `{word}`"))
 }
 
 fn point(word: &str) -> Result<(f32, f32)> {
     let (x, y) = word
         .split_once(',')
-        .ok_or_else(|| format!("punto inválido «{word}»; se escribe x,y"))?;
+        .ok_or_else(|| format!("invalid point `{word}`; write it as x,y"))?;
     Ok((number(x)?, number(y)?))
 }
 
@@ -326,8 +326,8 @@ fn attr(token: &Token) -> Result<(&str, &str)> {
     match token {
         Token::Word(word) => word
             .split_once('=')
-            .ok_or_else(|| format!("se esperaba clave=valor y llegó «{word}»")),
-        Token::Quoted(text) => Err(format!("texto «{text}» fuera de lugar")),
+            .ok_or_else(|| format!("expected key=value, got `{word}`")),
+        Token::Quoted(text) => Err(format!("text \"{text}\" is out of place")),
     }
 }
 
@@ -336,7 +336,7 @@ fn pick<T: Copy>(key: &str, value: &str, options: &[(&str, T)]) -> Result<T> {
         .iter()
         .find(|(name, _)| *name == value)
         .map(|(_, v)| *v)
-        .ok_or_else(|| format!("{key} inválido «{value}»"))
+        .ok_or_else(|| format!("invalid {key} `{value}`"))
 }
 
 /// Posición del texto: uno de los 9 nombres o dos fracciones `x,y` entre 0 y 1.
@@ -344,7 +344,7 @@ fn align(key: &str, value: &str) -> Result<Align> {
     if let Some(i) = Align::NAMES.iter().position(|n| *n == value) {
         return Ok(Align::ALL[i]);
     }
-    let (x, y) = point(value).map_err(|_| format!("{key} inválido «{value}»"))?;
+    let (x, y) = point(value).map_err(|_| format!("invalid {key} `{value}`"))?;
     Ok(Align {
         x: x.clamp(0.0, 1.0),
         y: y.clamp(0.0, 1.0),
@@ -396,7 +396,7 @@ pub fn write(doc: &Doc) -> std::result::Result<String, ParseError> {
     if parse(&text)? != *doc {
         return Err(ParseError {
             line: 0,
-            message: "el tablero cambiaría al escribirlo".into(),
+            message: "the board would change when written".into(),
         });
     }
     Ok(text)

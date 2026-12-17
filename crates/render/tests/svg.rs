@@ -1,7 +1,7 @@
 use pliego_core::parse;
 use pliego_render::{PAPER, board_bounds, svg};
 
-const EXAMPLE: &str = include_str!("../../../examples/arquitectura.pliego");
+const EXAMPLE: &str = include_str!("../../../examples/architecture.pliego");
 
 /// Lee los cuatro números del atributo viewBox.
 fn view_box(svg: &str) -> Vec<f32> {

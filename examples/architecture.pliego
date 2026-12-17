@@ -1,17 +1,17 @@
 pliego 1
-# Ejemplo: una arquitectura web pequeña en los tres estilos.
+# Example: a small web architecture in the three styles.
 frame f1 "Backend" 260 -20 520 300
-text t1 "pliego · boceto, tinta y limpio" 0 -90 size=l
+text t1 "pliego · sketch, draw and clean" 0 -90 size=l
 box web "Web app" 0 40 160 80 color=blue fill=semi
 box api "API" 300 40 160 80 color=violet fill=hachure
 ellipse db "Postgres" 560 30 180 100 color=green fill=semi
-diamond cache "¿caché?" 320 170 120 90 color=orange
-note n1 "Revisar\nlímites" 820 40 140 110
+diamond cache "cached?" 320 170 120 90 color=orange
+note n1 "Check\nlimits" 820 40 140 110
 arrow a1 web -> api "HTTPS"
 arrow a2 api -> db "SQL" dash=dashed
 arrow a3 api -> cache
 box worker "Worker" 0 220 160 80 style=draw color=red fill=solid
-box queue "Cola" 300 360 160 70 style=clean color=grey
+box queue "Queue" 300 360 160 70 style=clean color=grey
 arrow a4 cache -> queue style=draw
 arrow a5 queue -> worker style=clean head=both
 ink i1 560,380 600,360 640,400 690,370 730,395

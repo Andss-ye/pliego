@@ -96,7 +96,7 @@ fn imports_a_hand_written_excalidraw_file() {
 
     let form = &doc.items[0];
     assert_eq!(form.id, "Xk3pZq9aBw1");
-    assert_eq!(form.label.as_deref(), Some("Formulario\nde login"));
+    assert_eq!(form.label.as_deref(), Some("Login\nform"));
     assert_eq!(form.look.color, Color::Named(Palette::Blue));
     assert_eq!(form.look.fill, Fill::Solid);
     assert_eq!(form.look.align, Align::CENTER);
@@ -149,12 +149,12 @@ fn invalid_json_is_an_error_in_spanish() {
             "{err}"
         );
     }
-    assert!(from_excalidraw("{").unwrap_err().starts_with("JSON inválido"));
+    assert!(from_excalidraw("{").unwrap_err().starts_with("invalid JSON"));
 }
 
 #[test]
 fn round_trip_keeps_what_excalidraw_cannot_represent() {
-    let text = include_str!("../../../examples/arquitectura.pliego");
+    let text = include_str!("../../../examples/architecture.pliego");
     let extra = "pliego 1 style=clean\nnote n \"x\" 0 0 40 40 fill=solid\nnote m 0 0 40 40 bg=#fff3bf fill=hachure\nbox s \"y\" 0 0 40 40 fill=semi bg=#abcdef\n";
     for text in [text, extra] {
         let doc = parse(text).unwrap();

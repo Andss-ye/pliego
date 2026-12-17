@@ -634,17 +634,17 @@ fn convert(o: &Obj, label: Option<&Obj>, id: String, targets: &HashMap<&str, &st
 /// Lee un archivo `.excalidraw`. Devuelve el tablero y cuántos elementos se saltaron:
 /// borrados, imágenes, embebidos y lo que no tiene equivalente.
 pub fn from_excalidraw(json: &str) -> Result<(Doc, usize), String> {
-    let root: Value = serde_json::from_str(json)
-        .map_err(|e| format!("JSON inválido (línea {}, columna {})", e.line(), e.column()))?;
+    let root: Value =
+        serde_json::from_str(json).map_err(|e| format!("invalid JSON (line {}, column {})", e.line(), e.column()))?;
     if let Some(kind) = root.get("type").and_then(Value::as_str)
         && kind != "excalidraw"
     {
-        return Err(format!("no es un archivo de Excalidraw: el tipo es «{kind}»"));
+        return Err(format!("not an Excalidraw file: its type is `{kind}`"));
     }
     let all = root
         .get("elements")
         .and_then(Value::as_array)
-        .ok_or("no es un archivo de Excalidraw: falta la lista «elements»")?;
+        .ok_or("not an Excalidraw file: the `elements` list is missing")?;
 
     let mut skipped = 0;
     let mut kept: Vec<&Obj> = Vec::new();
