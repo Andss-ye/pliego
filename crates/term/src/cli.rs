@@ -375,7 +375,7 @@ impl Host {
                 to_vec(&["cmux", "send", "--force", "--surface", surface, text]),
                 to_vec(&["cmux", "send-key", "--force", "--surface", surface, "enter"]),
             ],
-            Host::Herdr(pane) => vec![to_vec(&["herdr", "pane", "run", pane, text])],
+            Host::Herdr(pane) => vec![to_vec(&["herdr", "pane", "send-text", pane, text])],
             Host::None => Vec::new(),
         }
     }
