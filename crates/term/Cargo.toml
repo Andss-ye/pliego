@@ -1,5 +1,7 @@
 [package]
 name = "pliego"
+description = "Hand-drawn whiteboard for the terminal that coding agents can write to"
+homepage = "https://github.com/Andss-ye/pliego"
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
