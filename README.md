@@ -19,7 +19,13 @@ A hand-drawn whiteboard that runs natively in your terminal. Sketch, ink and cle
 curl --proto '=https' --tlsv1.2 -LsSf https://github.com/Andss-ye/pliego/releases/latest/download/pliego-installer.sh | sh
 ```
 
-It installs `pliego` and `pliego-update` in `~/.local/bin`. Once a day, when you open a board, pliego runs `pliego-update` in the background; the new version is ready the next time you open it. Set `PLIEGO_NO_UPDATE=1` to turn it off. From source: `cargo install --path crates/term` (no automatic updates).
+Or with [Homebrew](https://brew.sh); update it with `brew upgrade pliego`. On Linux it needs glibc 2.35 or later; on older systems use the script above:
+
+```sh
+brew install andss-ye/tap/pliego
+```
+
+The script installs `pliego` and `pliego-update` in `~/.local/bin`. Once a day, when you open a board, pliego runs `pliego-update` in the background; the new version is ready the next time you open it. Set `PLIEGO_NO_UPDATE=1` to turn it off. From source: `cargo install --path crates/term` (no automatic updates).
 
 **2. The agent skill**, so your agent knows how to draw (Claude Code, Cursor, Codex and [other agents](https://skills.sh)):
 
