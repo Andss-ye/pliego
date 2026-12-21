@@ -56,7 +56,6 @@ Workspace de tres crates; las dependencias van en un solo sentido: `term` → `r
 - **Releases:**
   - se publica con el merge del PR «release» que abre release-plz; no crear tags a mano;
   - el tag `vX.Y.Z` dispara dist: 6 binarios (macOS y Linux gnu/musl, arm64 y x86_64), el instalador de shell y los updaters;
-  - dist publica la fórmula en `Andss-ye/homebrew-tap` con el secret `HOMEBREW_TAP_TOKEN` (PAT fino, solo ese repo); si falta, el release sale sin fórmula. Con brew no hay `pliego-update`: se actualiza con `brew upgrade`;
   - cambiar `dist-workspace.toml` y después `dist generate`.
 - **El CHANGELOG del PR de release solo recoge `feat`/`fix` que tocan `crates/`.** Los cambios de licencia, docs o CI que el usuario deba saber se agregan a mano en ese PR, antes del merge.
 - El secret `RELEASE_TOKEN` (PAT fino `pliego-release`) lo usan los dos jobs de release-plz.
