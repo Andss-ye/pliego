@@ -497,6 +497,19 @@ fn lua_string(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// La ruta de `exe` que sigue sirviendo tras `brew upgrade`: el enlace `<prefijo>/bin/pliego`
+/// en lugar de la carpeta de la versión (`<prefijo>/Cellar/pliego/<versión>/bin/pliego`).
+fn stable_exe(exe: PathBuf) -> PathBuf {
+    let keg = exe.ancestors().nth(3);
+    match keg
+        .filter(|k| k.ends_with("Cellar/pliego"))
+        .and_then(|k| k.ancestors().nth(2))
+    {
+        Some(prefix) => prefix.join("bin/pliego"),
+        None => exe,
+    }
+}
+
 /// `pliego rex install|uninstall`: la acción «Pliego: open board» en la paleta de Rex.
 pub fn rex(install: bool) -> Result<(), String> {
     let config = rex_config()?;
@@ -508,7 +521,7 @@ pub fn rex(install: bool) -> Result<(), String> {
         Err(e) => return Err(format!("could not read {}: {e}", init_path.display())),
     };
     let next = if install {
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+        let exe = stable_exe(std::env::current_exe().map_err(|e| e.to_string())?);
         std::fs::create_dir_all(plugin.parent().expect("tiene carpeta")).map_err(|e| e.to_string())?;
         std::fs::write(&plugin, REX_PLUGIN).map_err(|e| format!("could not write {}: {e}", plugin.display()))?;
         let block = format!(
@@ -705,6 +718,23 @@ mod tests {
     fn the_rex_block_keeps_what_comes_after_it() {
         let init = format!("antes\n\n{BEGIN}\nx\n{END}\ndespués\n");
         assert_eq!(without_block(&init), "antes\ndespués\n");
+    }
+
+    #[test]
+    fn a_homebrew_path_does_not_carry_the_version() {
+        let stable = |exe: &str| stable_exe(PathBuf::from(exe)).to_string_lossy().into_owned();
+        let prefix = "/home/linuxbrew/.linuxbrew";
+        assert_eq!(
+            stable(&format!("{prefix}/Cellar/pliego/0.1.4/bin/pliego")),
+            format!("{prefix}/bin/pliego")
+        );
+        for exe in [
+            "/opt/homebrew/bin/pliego",
+            "/home/ana/.local/bin/pliego",
+            "/src/Cellar/target/release/pliego",
+        ] {
+            assert_eq!(stable(exe), exe);
+        }
     }
 
     #[test]
