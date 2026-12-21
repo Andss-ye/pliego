@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.4](https://github.com/Andss-ye/pliego/compare/v0.1.3...v0.1.4) - 2026-12-21
+
+### Added
+
+- instalación con Homebrew
+
+### Fixed
+
+- la paleta de Rex sigue abriendo pliego tras brew upgrade
+
 ## [0.1.3](https://github.com/Andss-ye/pliego/compare/v0.1.2...v0.1.3) - 2026-12-17
 
 ### Added
